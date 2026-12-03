@@ -61,7 +61,9 @@
 # hold what the CSV file beside it holds: the same columns, the same number
 # of rows, and in every row the same values and the same blanks. The upload
 # sends both files, so the parquet file is tied to the CSV file that was
-# compared. It writes nothing to S3.
+# compared. The same holds for the published pair: the check stops when
+# the published parquet file does not hold what the published CSV file
+# holds. It writes nothing to S3.
 #
 # What this file does not do:
 #   - It does not compare values that changed to another value. The
@@ -109,8 +111,14 @@ VALUE_SEPARATOR <- "\x1f"
 
 # How far a number in a parquet file may be from the number in the CSV
 # file, as a share of the number. Reading the same digits twice can differ
-# in the last binary place.
-NUMBER_TOLERANCE <- 1e-9
+# in the last binary place, which is about 2 parts in 10^16. This allows
+# 1 part in 10^14, so whole numbers below 10^14 must be equal exactly.
+NUMBER_TOLERANCE <- 1e-14
+
+# How a number is written when nothing about its spelling carries meaning:
+# no leading zeros, an optional decimal part, an optional exponent. Text
+# such as "00123" is not a number here, because its zeros are part of it.
+PLAIN_NUMBER_PATTERN <- "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$"
 
 # How many losses the error message lists before it points to the full
 # table.
@@ -333,31 +341,45 @@ count_filled_values_lost <- function(published_rows, replacement_rows) {
 
 # ---- The parquet copy of a replacement file ----
 
+#' Give parquet values as numbers where they can be read as numbers
+#'
+#' @param parquet_values One parquet column's values, of any type.
+#' @return A numeric vector, NA where a value is no number.
+#' @details A number column is used as it is. Text is read as a number,
+#'   because the pipeline stores a number column as text when one file of
+#'   the family holds text there.
+parquet_values_as_numbers <- function(parquet_values) {
+  if (is.numeric(parquet_values)) {
+    return(as.numeric(parquet_values))
+  }
+
+  return(suppressWarnings(as.numeric(as.character(parquet_values))))
+}
+
 #' Say whether filled parquet values equal the CSV file's values
 #'
 #' @param csv_text The CSV file's values as text, none of them blank.
 #' @param parquet_values The parquet copy's values for the same rows.
 #' @return A logical vector, one entry per value: TRUE where the two hold
 #'   the same value.
-#' @details The parquet copy has typed columns and the CSV file is read as
-#'   text, so the text is read as the parquet column's type first. Numbers
-#'   may differ by `NUMBER_TOLERANCE`. Any other type is compared as text.
+#' @details Two values are the same when they are the same text. They are
+#'   also the same when the CSV text is a plain number
+#'   (`PLAIN_NUMBER_PATTERN`) and the parquet value is that number within
+#'   `NUMBER_TOLERANCE`, so that "1e+05" equals 100000. CSV text with
+#'   leading zeros never equals a number: a parquet file that stores
+#'   "00123" as 123 has lost the zeros.
 is_same_value <- function(csv_text, parquet_values) {
-  is_plain_number <- is.numeric(parquet_values) && !inherits(parquet_values, "integer64")
+  is_same_text <- csv_text == as.character(parquet_values)
 
-  if (is.logical(parquet_values)) {
-    return(as.logical(csv_text) == parquet_values)
-  }
+  csv_is_plain_number <- grepl(PLAIN_NUMBER_PATTERN, csv_text)
+  csv_numbers <- suppressWarnings(as.numeric(csv_text))
+  parquet_numbers <- parquet_values_as_numbers(parquet_values)
 
-  if (is_plain_number) {
-    csv_numbers <- suppressWarnings(as.numeric(csv_text))
-    allowed_difference <- NUMBER_TOLERANCE * pmax(1, abs(parquet_values))
-    is_close <- abs(csv_numbers - parquet_values) <= allowed_difference
+  allowed_difference <- NUMBER_TOLERANCE * abs(parquet_numbers)
+  is_close <- abs(csv_numbers - parquet_numbers) <= allowed_difference
+  is_same_number <- csv_is_plain_number & !is.na(is_close) & is_close
 
-    return(!is.na(is_close) & is_close)
-  }
-
-  return(csv_text == as.character(parquet_values))
+  return(is_same_text | is_same_number)
 }
 
 #' Say whether one parquet column holds what the CSV column holds
@@ -390,6 +412,8 @@ is_same_column <- function(column_name, csv_rows, parquet_rows) {
 #'
 #' @param csv_rows The replacement CSV file, read by `read_rows_as_text()`.
 #' @param parquet_path Where the parquet copy would be.
+#' @param parquet_label How the error message names the parquet file, so
+#'   the reader can tell a replacement file from a published one.
 #' @return TRUE, invisibly. Stops when the parquet copy has other columns,
 #'   another number of rows, or a column that differs in any row
 #'   (`is_same_column()`), and names what differs.
@@ -397,7 +421,7 @@ is_same_column <- function(column_name, csv_rows, parquet_rows) {
 #'   the CSV file is compared with the published file. This ties the two
 #'   together. When there is no parquet copy, there is nothing to send and
 #'   nothing to compare.
-stop_if_parquet_differs_from_csv <- function(csv_rows, parquet_path) {
+stop_if_parquet_differs_from_csv <- function(csv_rows, parquet_path, parquet_label = "The parquet file") {
   if (!file.exists(parquet_path)) {
     return(invisible(TRUE))
   }
@@ -406,20 +430,20 @@ stop_if_parquet_differs_from_csv <- function(csv_rows, parquet_path) {
 
   if (!setequal(names(parquet_rows), names(csv_rows))) {
     stop(
-      "The parquet file and the CSV file have different columns: ",
+      parquet_label, " and its CSV file have different columns: ",
       paste(union(setdiff(names(csv_rows), names(parquet_rows)), setdiff(names(parquet_rows), names(csv_rows))), collapse = ", ")
     )
   }
 
   if (nrow(parquet_rows) != nrow(csv_rows)) {
-    stop("The parquet file has ", nrow(parquet_rows), " rows and the CSV file has ", nrow(csv_rows), " rows.")
+    stop(parquet_label, " has ", nrow(parquet_rows), " rows and its CSV file has ", nrow(csv_rows), " rows.")
   }
 
   is_same <- purrr::map_lgl(names(csv_rows), is_same_column, csv_rows = csv_rows, parquet_rows = parquet_rows)
 
   if (!all(is_same)) {
     stop(
-      "The parquet file and the CSV file differ in: ",
+      parquet_label, " and its CSV file differ in: ",
       paste(names(csv_rows)[!is_same], collapse = ", ")
     )
   }
@@ -477,8 +501,10 @@ list_replacement_data_keys <- function(replacement_root) {
 #' @details First stops if the replacement parquet copy does not hold what
 #'   the replacement CSV file holds (`stop_if_parquet_differs_from_csv()`),
 #'   for a new file too. Stops if the live folder has the parquet file
-#'   and not the CSV file. The downloaded published file is removed
-#'   afterwards.
+#'   and not the CSV file, or if the published parquet file does not hold
+#'   what the published CSV file holds: the comparison reads the CSV file,
+#'   so the CSV file must stand for both. The downloaded published files
+#'   are removed afterwards.
 count_filled_values_lost_for_key <- function(key, live_storage, replacement_root, scratch_root) {
   replacement_rows <- read_rows_as_text(file.path(replacement_root, key))
 
@@ -506,10 +532,21 @@ count_filled_values_lost_for_key <- function(key, live_storage, replacement_root
   published_path <- file.path(scratch_root, key)
   live_storage$download(key, published_path)
 
-  losses_of_file <- count_filled_values_lost(read_rows_as_text(published_path), replacement_rows)
+  published_rows <- read_rows_as_text(published_path)
   published_sha256 <- sha256_of_file(published_path)
-
   unlink(published_path)
+
+  # The published CSV file stands for the published parquet file only if
+  # the two hold the same.
+  if (live_storage$exists(parquet_key)) {
+    published_parquet_path <- file.path(scratch_root, parquet_key)
+    live_storage$download(parquet_key, published_parquet_path)
+    on.exit(unlink(published_parquet_path), add = TRUE)
+
+    stop_if_parquet_differs_from_csv(published_rows, published_parquet_path, "The published parquet file")
+  }
+
+  losses_of_file <- count_filled_values_lost(published_rows, replacement_rows)
 
   losses_for_key <- tibble::tibble(
     key = rep(key, nrow(losses_of_file)),

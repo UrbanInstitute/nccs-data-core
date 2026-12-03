@@ -124,6 +124,13 @@ cat("\n[count_filled_values_lost: one published file against its replacement]\n"
           other_row[is.na(tax_period), ein := "66-6666666"]
           identical(lost_rows_without_key(other_row)$values_lost, 1L)
         })
+  check("a row without a key that had a value in a column the replacement dropped is a lost row",
+        {
+          with_old_value <- published_table()
+          with_old_value[is.na(tax_period), old_column := "x"]
+          lost_old_value <- count_filled_values_lost(with_old_value, replacement_table())
+          identical(lost_old_value$values_lost[lost_old_value$column == ROWS_WITHOUT_KEY_LABEL], 1L)
+        })
   check("two different lost rows without a key give different digests",
         {
           blanked_value <- replacement_table()
@@ -384,12 +391,56 @@ cat("\n[parquet files: each one must hold what its checked CSV file holds]\n")
           grepl("differ in: ein", parquet_stop_message(other_key), fixed = TRUE)
         })
 
-  check("a yes/no value in the CSV is compared as a yes/no value",
+  check("a yes/no value in the CSV equals the same yes/no value in the parquet file",
         identical(is_same_value(c("TRUE", "FALSE"), c(TRUE, TRUE)), c(TRUE, FALSE)))
-  check("a number is compared as a number, and text that is no number never equals one",
-        identical(is_same_value(c("0.1", "100", "x"), c(0.1, 1e2, 5)), c(TRUE, TRUE, FALSE)))
-  check("text is compared as text",
-        identical(is_same_value(c("a", "b"), c("a", "c")), c(TRUE, FALSE)))
+  check("a number written another way in the CSV still equals the parquet number",
+        identical(is_same_value(c("0.1", "1.50", "1e+05", "x"), c(0.1, 1.5, 100000, 5)), c(TRUE, TRUE, TRUE, FALSE)))
+  check("a whole number must be equal exactly, also when it is large",
+        identical(is_same_value(c("1000000000", "1000000000000"), c(1000000001, 1000000000999)), c(FALSE, FALSE)))
+  check("a large whole number in a 64-bit column equals the same number written with an exponent",
+        identical(is_same_value(c("3e+09", "3000000000"), bit64::as.integer64(c("3000000000", "3000000000"))), c(TRUE, TRUE)))
+  check("a number the parquet file holds as text equals the same number written another way",
+        identical(is_same_value(c("1e2", "abc"), c("100", "abd")), c(TRUE, FALSE)))
+  check("text with leading zeros does not equal the number without them",
+        identical(is_same_value(c("00123", "007"), c(123, 7)), c(FALSE, FALSE)))
+  check("a date equals the same date",
+        identical(is_same_value(c("2010-12-31", "2010-12-31"), as.Date(c("2010-12-31", "2011-01-01"))), c(TRUE, FALSE)))
+  check("a value blank in the parquet column and filled in the CSV column makes the column differ",
+        identical(is_same_column("n", data.table::data.table(n = c("1", "2")), data.table::data.table(n = c(1, NA))), FALSE))
+  check("the two letters NA in a CSV cell are read as blank",
+        {
+          na_path <- tempfile(fileext = ".csv")
+          writeLines(c("ein,tax_period,name", "11-1111111,201012,NA", "22-2222222,201012,"), na_path)
+          identical(is_blank_value(read_rows_as_text(na_path)$name), c(TRUE, TRUE))
+        })
+  check("a parquet file made the way the pipeline makes it equals its CSV file",
+        {
+          pipeline_folders <- make_check_folders()
+          pipeline_rows <- replacement_table()
+          pipeline_rows[, big_amount := c("3000000000", "12", NA, "5e+09")]
+          pipeline_rows[, period_end := c("2010-12-31", NA, "2011-06-30", "2010-12-31")]
+          csv_path <- write_table(pipeline_folders$replacement_root, key_2010, pipeline_rows)
+          arrow::write_parquet(data.table::fread(csv_path), sub("\\.csv$", ".parquet", csv_path))
+          nrow(find_filled_values_lost(pipeline_folders$storage, pipeline_folders$replacement_root, workers = 1L)) == 3L
+        })
+
+  published_parquet_folders <- make_check_folders()
+  published_parquet <- data.table::fread(file.path(published_parquet_folders$live_root, key_2010))
+  published_parquet[ein == "22-2222222", old_column := "only in parquet"]
+  write_parquet_file(published_parquet_folders$live_root, parquet_key(key_2010), published_parquet)
+  check("a published parquet file that holds a value its published CSV file lacks stops the check",
+        {
+          published_parquet_message <- error_message(
+            find_filled_values_lost(published_parquet_folders$storage, published_parquet_folders$replacement_root, workers = 1L)
+          )
+          grepl("published parquet file", published_parquet_message) && grepl("old_column", published_parquet_message, fixed = TRUE)
+        })
+
+  agreeing_folders <- make_check_folders()
+  write_parquet_file(agreeing_folders$live_root, parquet_key(key_2010),
+                     data.table::fread(file.path(agreeing_folders$live_root, key_2010)))
+  check("a published parquet file that holds what its published CSV file holds lets the check go on",
+        nrow(find_filled_values_lost(agreeing_folders$storage, agreeing_folders$replacement_root, workers = 1L)) == 3L)
 
   parquet_only_folders <- make_check_folders()
   write_parquet_file(parquet_only_folders$live_root, parquet_key(key_2011), typed_replacement())

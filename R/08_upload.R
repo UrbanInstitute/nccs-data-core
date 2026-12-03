@@ -293,7 +293,15 @@ run_upload_legacy <- function(dry_run       = FALSE,
     return(invisible(NULL))
   }
 
-  stop_unless_copied_aside(live_storage, dry_run = dry_run)
+  # Both copy-aside folders: the files from before 2026-11-24, and the
+  # files published on that day (ADR 0057, amended 2026-12-03).
+  purrr::walk(
+    PRE_2012_COPY_ASIDE_FOLDERS_NEEDED[["processed_legacy"]],
+    stop_unless_copied_aside,
+    storage = live_storage,
+    dry_run = dry_run,
+    scratch_root = tempfile("copy_aside_check_")
+  )
 
   # Operating rule: a republish may not blank values that are published
   # now. Runs in a trial run too, and writes nothing to S3.

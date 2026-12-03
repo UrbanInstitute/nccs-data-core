@@ -17,6 +17,13 @@
 #   copy-aside folder  _superseded-2026-11/ inside the live folder. Every
 #                      original is copied there under the same key and
 #                      kept for good.
+#   second copy-aside  _superseded-2026-12/ inside the pre-2012 CORE's
+#   folder             live folder. The pre-2012 CORE was uploaded on
+#                      2026-11-24 and is uploaded once more with blank
+#                      values filled (ADR 0057, amended 2026-12-03). The
+#                      files published on 2026-11-24 are copied here
+#                      before that second upload. The first folder is
+#                      never written again.
 #   copy-aside plan    A JSON file naming one live folder and listing every
 #                      original in it with its sha256 and size. It is
 #                      written once, before anything is copied, and never
@@ -40,6 +47,10 @@
 #   Rscript R/13_pre_2012_copy_aside.R plan <live_folder_name> <work_root>
 #   Rscript R/13_pre_2012_copy_aside.R copy <live_folder_name> <work_root>
 #
+#   To write the second copy-aside folder, add its name as a fourth
+#   argument to the copy step, and use a work_root of its own:
+#   Rscript R/13_pre_2012_copy_aside.R copy processed_legacy <work_root> _superseded-2026-12
+#
 #   live_folder_name  processed_legacy or processed_merged
 #   plan  downloads every original and writes the copy-aside plan. Changes
 #         nothing on S3.
@@ -56,6 +67,22 @@ PRE_2012_LIVE_S3_URIS <- c(
 )
 
 PRE_2012_COPY_ASIDE_FOLDER <- "_superseded-2026-11"
+
+PRE_2012_SECOND_COPY_ASIDE_FOLDER <- "_superseded-2026-12"
+
+# The copy-aside folders that must be finished before each live folder's
+# upload. The pre-2012 CORE needs both: the first holds the files from
+# before 2026-11-24, the second the files published on that day.
+PRE_2012_COPY_ASIDE_FOLDERS_NEEDED <- list(
+  processed_legacy = c(PRE_2012_COPY_ASIDE_FOLDER, PRE_2012_SECOND_COPY_ASIDE_FOLDER),
+  processed_merged = PRE_2012_COPY_ASIDE_FOLDER
+)
+
+# What the small file in each copy-aside folder says the folder holds.
+PRE_2012_SECOND_COPY_ASIDE_DESCRIPTION <- paste(
+  "The pre-2012 CORE files as published from 2026-11-24 until the second ADR 0057 upload.",
+  "They keep one row per return, and are blank in values that an older copy of the same return has."
+)
 
 # The year folders the pre-2012 CORE holds. The same years of the merged
 # panel are built from them.
@@ -191,9 +218,14 @@ read_copy_aside_plan <- function(plan_path) {
 #'   short-lived files (`scratch/`).
 #' @param storage The live folder's storage.
 #' @param copy_aside_description What the small file says the folder holds.
+#' @param copy_aside_folder The copy-aside folder to write: the first one
+#'   by default, or `PRE_2012_SECOND_COPY_ASIDE_FOLDER`.
 #' @return "copied" when this call made the copies, "verified" when they
 #'   were already there.
-run_pre_2012_copy_aside <- function(work_root, storage, copy_aside_description) {
+run_pre_2012_copy_aside <- function(work_root,
+                                    storage,
+                                    copy_aside_description,
+                                    copy_aside_folder = PRE_2012_COPY_ASIDE_FOLDER) {
   copy_aside_plan <- read_copy_aside_plan(file.path(work_root, "copy_aside_plan.json"))
 
   if (!identical(copy_aside_plan$live_folder, storage$uri)) {
@@ -208,7 +240,7 @@ run_pre_2012_copy_aside <- function(work_root, storage, copy_aside_description) 
     originals_root = file.path(work_root, "originals"),
     storage = storage,
     scratch_root = file.path(work_root, "scratch"),
-    copy_aside_folder = PRE_2012_COPY_ASIDE_FOLDER,
+    copy_aside_folder = copy_aside_folder,
     copy_aside_description = copy_aside_description
   )
 
@@ -226,10 +258,11 @@ run_pre_2012_copy_aside <- function(work_root, storage, copy_aside_description) 
 #'
 #' @param storage The live folder's storage.
 #' @param scratch_root Local folder for the short-lived download.
+#' @param copy_aside_folder The copy-aside folder whose list to read.
 #' @return The copies as a tibble with `key` and `original_sha256`, the
 #'   columns `find_wrong_copies()` reads.
-read_list_of_copies <- function(storage, scratch_root) {
-  manifest_key <- file.path(PRE_2012_COPY_ASIDE_FOLDER, "_manifest.json")
+read_list_of_copies <- function(storage, scratch_root, copy_aside_folder = PRE_2012_COPY_ASIDE_FOLDER) {
+  manifest_key <- file.path(copy_aside_folder, "_manifest.json")
 
   local_path <- file.path(scratch_root, manifest_key)
 
@@ -278,31 +311,36 @@ read_list_of_copies <- function(storage, scratch_root) {
 #' @param dry_run TRUE for a trial run of the upload, which sends nothing
 #'   and so needs no copy-aside.
 #' @param scratch_root Local folder for the short-lived downloads.
+#' @param copy_aside_folder The copy-aside folder to check. An upload
+#'   checks every folder that `PRE_2012_COPY_ASIDE_FOLDERS_NEEDED` names
+#'   for its live folder.
 #' @return TRUE, invisibly. Stops when the copy-aside is not finished or
 #'   not intact.
 stop_unless_copied_aside <- function(storage,
                                      dry_run = FALSE,
-                                     scratch_root = tempfile("copy_aside_check_")) {
+                                     scratch_root = tempfile("copy_aside_check_"),
+                                     copy_aside_folder = PRE_2012_COPY_ASIDE_FOLDER) {
   if (dry_run) {
     return(invisible(TRUE))
   }
 
-  manifest_key <- file.path(PRE_2012_COPY_ASIDE_FOLDER, "_manifest.json")
+  manifest_key <- file.path(copy_aside_folder, "_manifest.json")
 
   if (!storage$exists(manifest_key)) {
     stop(
-      "The published files have not been copied aside yet (ADR 0057 Decision 5). ",
+      "The published files have not been copied aside to ", copy_aside_folder,
+      " yet (ADR 0057 Decision 5). ",
       "Nothing was uploaded. Run the plan and copy steps of R/13_pre_2012_copy_aside.R first."
     )
   }
 
-  listed_copies <- read_list_of_copies(storage, scratch_root)
+  listed_copies <- read_list_of_copies(storage, scratch_root, copy_aside_folder)
 
-  wrong_keys <- find_wrong_copies(listed_copies, storage, scratch_root, PRE_2012_COPY_ASIDE_FOLDER)
+  wrong_keys <- find_wrong_copies(listed_copies, storage, scratch_root, copy_aside_folder)
 
   if (length(wrong_keys) > 0) {
     stop(
-      "The copy-aside folder does not hold the listed original for: ",
+      "The copy-aside folder ", copy_aside_folder, " does not hold the listed original for: ",
       paste(wrong_keys, collapse = ", "), ". Nothing was uploaded."
     )
   }
@@ -338,10 +376,29 @@ if (sys.nframe() == 0) {
   }
 
   if (step == "copy") {
+    copy_aside_folder <- PRE_2012_COPY_ASIDE_FOLDER
+    copy_aside_description <- PRE_2012_COPY_ASIDE_DESCRIPTIONS[[live_folder_name]]
+
+    is_second_copy_aside <- length(arguments) >= 4 && arguments[[4]] == PRE_2012_SECOND_COPY_ASIDE_FOLDER
+
+    if (length(arguments) >= 4 && !is_second_copy_aside) {
+      stop("The fourth argument, when given, must be ", PRE_2012_SECOND_COPY_ASIDE_FOLDER)
+    }
+
+    if (is_second_copy_aside && live_folder_name != "processed_legacy") {
+      stop("Only processed_legacy has a second copy-aside folder.")
+    }
+
+    if (is_second_copy_aside) {
+      copy_aside_folder <- PRE_2012_SECOND_COPY_ASIDE_FOLDER
+      copy_aside_description <- PRE_2012_SECOND_COPY_ASIDE_DESCRIPTION
+    }
+
     copy_aside_result <- run_pre_2012_copy_aside(
       work_root,
       live_storage,
-      PRE_2012_COPY_ASIDE_DESCRIPTIONS[[live_folder_name]]
+      copy_aside_description,
+      copy_aside_folder
     )
 
     message("Copy-aside folder: ", copy_aside_result)

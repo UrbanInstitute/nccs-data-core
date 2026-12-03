@@ -31,7 +31,8 @@ error_message <- function(expr) {
 #
 # The published table holds return A twice (two NCCS files' copies, only
 # the first has an employee count), return B, return C (not in the
-# replacement) and one row with no tax period.
+# replacement) and one row with no tax period, which the replacement holds
+# unchanged.
 
 published_table <- function() {
   return(data.table::data.table(
@@ -39,7 +40,7 @@ published_table <- function() {
     tax_period    = c("201012",     "201012",     "201012",     "201012",     NA),
     total_revenue = c("100",        "150",        "7",          "9",          "1"),
     n_employees   = c("40",         NA,           "3",          "8",          "5"),
-    old_column    = c("x",          "x",          NA,           "x",          "x")
+    old_column    = c("x",          "x",          NA,           "x",          NA)
   ))
 }
 
@@ -51,7 +52,7 @@ replacement_table <- function() {
     ein           = c("11-1111111", "22-2222222", "55-5555555", "44-4444444"),
     tax_period    = c("201012",     "201012",     "201012",     NA),
     total_revenue = c("150",        "8",          "2",          "1"),
-    n_employees   = c(NA,           "3",          NA,           NA),
+    n_employees   = c(NA,           "3",          NA,           "5"),
     new_column    = c("y",          "y",          "y",          "y")
   ))
 }
@@ -71,13 +72,18 @@ cat("\n[count_filled_values_lost: one published file against its replacement]\n"
   check("a return that is absent from the replacement is counted as an absent return",
         identical(lost_count(RETURN_ABSENT_LABEL), 1L))
   check("a value that changed to another value is not a lost value",
-        !"total_revenue" %in% lost_by_column$column)
+        nrow(lost_by_column) == 3L && !"total_revenue" %in% lost_by_column$column)
   check("exactly these three kinds of loss are found, and no other",
         identical(sort(lost_by_column$column), sort(c("n_employees", "old_column", RETURN_ABSENT_LABEL))))
   check("nothing is lost when the replacement equals the published file",
         nrow(count_filled_values_lost(published_table(), published_table())) == 0L)
   check("a blank that is filled is not a lost value",
-        !"n_employees" %in% count_filled_values_lost(replacement_table(), published_table())$column)
+        {
+          lost_the_other_way <- count_filled_values_lost(replacement_table(), published_table())
+          # Compared the other way round, the column `new_column` is the one
+          # that is gone, on the returns and on the row without a key.
+          identical(sort(lost_the_other_way$column), sort(c("new_column", RETURN_ABSENT_LABEL, ROWS_WITHOUT_KEY_LABEL)))
+        })
   check("text of length zero counts as blank",
         {
           zero_length_text <- replacement_table()
@@ -97,16 +103,46 @@ cat("\n[count_filled_values_lost: one published file against its replacement]\n"
           lost_with_blank_key <- count_filled_values_lost(published_table(), blanked_key)
           identical(lost_with_blank_key$values_lost[lost_with_blank_key$column == RETURN_ABSENT_LABEL], 2L)
         })
-  check("fewer rows without a key in the replacement is a loss of rows",
+  lost_rows_without_key <- function(replacement_rows) {
+    lost <- count_filled_values_lost(published_table(), replacement_rows)
+    return(lost[lost$column == ROWS_WITHOUT_KEY_LABEL, ])
+  }
+
+  check("a row without a key that is absent from the replacement is a lost row",
+        identical(lost_rows_without_key(replacement_table()[!is.na(tax_period)])$values_lost, 1L))
+  check("a row without a key that the replacement holds unchanged is not a loss",
+        nrow(lost_by_column) == 3L && nrow(lost_rows_without_key(replacement_table())) == 0L)
+  check("a row without a key whose value is blank in the replacement is a lost row",
         {
-          no_unmatched_rows <- replacement_table()[!is.na(tax_period)]
-          lost_unmatched <- count_filled_values_lost(published_table(), no_unmatched_rows)
-          identical(lost_unmatched$values_lost[lost_unmatched$column == ROWS_WITHOUT_KEY_LABEL], 1L)
+          blanked_value <- replacement_table()
+          blanked_value[is.na(tax_period), n_employees := NA]
+          identical(lost_rows_without_key(blanked_value)$values_lost, 1L)
         })
-  check("the same number of rows without a key is not a loss",
-        !ROWS_WITHOUT_KEY_LABEL %in% lost_by_column$column)
-  check("a loss carries a digest of the returns it affects",
-        nrow(lost_by_column) == 3L && all(nchar(lost_by_column$returns_digest) == 64L))
+  check("a row without a key replaced by another row without a key is a lost row",
+        {
+          other_row <- replacement_table()
+          other_row[is.na(tax_period), ein := "66-6666666"]
+          identical(lost_rows_without_key(other_row)$values_lost, 1L)
+        })
+  check("two different lost rows without a key give different digests",
+        {
+          blanked_value <- replacement_table()
+          blanked_value[is.na(tax_period), n_employees := NA]
+          other_published <- published_table()
+          other_published[is.na(tax_period), total_revenue := "2"]
+          lost_other <- count_filled_values_lost(other_published, replacement_table())
+          lost_rows_without_key(blanked_value)$returns_digest !=
+            lost_other$returns_digest[lost_other$column == ROWS_WITHOUT_KEY_LABEL]
+        })
+  check("of two identical published rows without a key, one kept and one gone is one lost row",
+        {
+          two_rows <- rbind(published_table(), published_table()[is.na(tax_period)])
+          lost_two <- count_filled_values_lost(two_rows, replacement_table())
+          identical(lost_two$values_lost[lost_two$column == ROWS_WITHOUT_KEY_LABEL], 1L)
+        })
+  check("the digest of a lost value is the digest of the returns that lose it",
+        lost_by_column$returns_digest[lost_by_column$column == "n_employees"] == digest_of_returns("11-1111111|201012") &&
+          lost_by_column$returns_digest[lost_by_column$column == RETURN_ABSENT_LABEL] == digest_of_returns("33-3333333|201012"))
   check("the same count on a different return gives a different digest",
         {
           other_return <- replacement_table()
@@ -161,7 +197,8 @@ make_check_folders <- function() {
 
   write_reviewed_losses(folders$reviewed_path, tibble::tibble(
     live_folder = character(0), key = character(0), column = character(0),
-    values_lost = integer(0), returns_digest = character(0), reason = character(0)
+    values_lost = integer(0), returns_digest = character(0),
+    published_sha256 = character(0), reason = character(0)
   ))
 
   return(folders)
@@ -188,6 +225,7 @@ all_losses_reviewed <- function(folders, n_employees_count = NULL) {
     column         = losses$column,
     values_lost    = losses$values_lost,
     returns_digest = losses$returns_digest,
+    published_sha256 = losses$published_sha256,
     reason         = "Looked at for the test."
   )
 
@@ -232,6 +270,15 @@ cat("\n[find_filled_values_lost: every replacement data file against the live fo
         is_compared_result(list(result = losses, error = NULL)))
   check("a comparison that returned something else does not count as compared",
         !is_compared_result(list(result = 1L, error = NULL)) && !is_compared_result(list(result = NULL, error = NULL)))
+  check("a comparison that returned a table with other columns does not count as compared",
+        !is_compared_result(list(result = data.frame(a = 1), error = NULL)))
+  check("a comparison with both a table and an error does not count as compared",
+        !is_compared_result(list(result = losses, error = simpleError("late failure"))))
+  check("a number left in place of a comparison does not count as compared",
+        !is_compared_result(1L))
+  check("the digest is the sha256 of the identifiers, sorted, one per line",
+        digest_of_returns(c("b", "a", "b")) == digest::digest("a\nb", algo = "sha256", serialize = FALSE) &&
+          digest_of_returns("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
   check("a comparison that raised an error does not count as compared",
         !is_compared_result(list(result = NULL, error = simpleError("no ein"))))
   check("what a failed worker leaves behind does not count as compared",
@@ -294,7 +341,65 @@ cat("\n[parquet files: each one must hold what its checked CSV file holds]\n")
   same_folders <- make_check_folders()
   write_parquet_file(same_folders$replacement_root, parquet_key(key_2010), typed_replacement())
   check("a parquet file that holds what the CSV holds passes",
-        nrow(find_filled_values_lost(same_folders$storage, same_folders$replacement_root, workers = 1L)) == 3L)
+        identical(
+          sort(find_filled_values_lost(same_folders$storage, same_folders$replacement_root, workers = 1L)$column),
+          sort(c("n_employees", "old_column", RETURN_ABSENT_LABEL))
+        ))
+
+  parquet_stop_message <- function(parquet_rows) {
+    folders_for_parquet <- make_check_folders()
+    write_parquet_file(folders_for_parquet$replacement_root, parquet_key(key_2010), parquet_rows)
+    return(error_message(
+      find_filled_values_lost(folders_for_parquet$storage, folders_for_parquet$replacement_root, workers = 1L)
+    ))
+  }
+
+  check("a parquet file with the columns in another order passes",
+        is.na(parquet_stop_message(typed_replacement()[, c(5, 4, 3, 2, 1)])))
+  check("a parquet file whose text column is all blank passes when the CSV column is all blank",
+        {
+          blank_column_folders <- make_check_folders()
+          with_blank_column <- replacement_table()[, blank_text := NA_character_]
+          write_table(blank_column_folders$replacement_root, key_2010, with_blank_column)
+          write_parquet_file(blank_column_folders$replacement_root, parquet_key(key_2010),
+                             typed_replacement()[, blank_text := ""])
+          nrow(find_filled_values_lost(blank_column_folders$storage, blank_column_folders$replacement_root, workers = 1L)) == 3L
+        })
+  check("a parquet file where a value moved to another row stops the check, though the counts are equal",
+        {
+          moved_value <- typed_replacement()
+          moved_value[, n_employees := c(3L, NA, NA, 5L)]
+          grepl("n_employees", parquet_stop_message(moved_value), fixed = TRUE)
+        })
+  check("a parquet file with another value in a cell stops the check",
+        {
+          other_value <- typed_replacement()
+          other_value[ein == "22-2222222", total_revenue := 9]
+          grepl("total_revenue", parquet_stop_message(other_value), fixed = TRUE)
+        })
+  check("a parquet file with another ein on a row stops the check",
+        {
+          other_key <- typed_replacement()
+          other_key[ein == "22-2222222", ein := "77-7777777"]
+          grepl("differ in: ein", parquet_stop_message(other_key), fixed = TRUE)
+        })
+
+  check("a yes/no value in the CSV is compared as a yes/no value",
+        identical(is_same_value(c("TRUE", "FALSE"), c(TRUE, TRUE)), c(TRUE, FALSE)))
+  check("a number is compared as a number, and text that is no number never equals one",
+        identical(is_same_value(c("0.1", "100", "x"), c(0.1, 1e2, 5)), c(TRUE, TRUE, FALSE)))
+  check("text is compared as text",
+        identical(is_same_value(c("a", "b"), c("a", "c")), c(TRUE, FALSE)))
+
+  parquet_only_folders <- make_check_folders()
+  write_parquet_file(parquet_only_folders$live_root, parquet_key(key_2011), typed_replacement())
+  check("a live parquet file with no live CSV file stops the check",
+        {
+          parquet_only_message <- error_message(
+            find_filled_values_lost(parquet_only_folders$storage, parquet_only_folders$replacement_root, workers = 1L)
+          )
+          grepl("parquet file and no CSV file", parquet_only_message) && grepl(key_2011, parquet_only_message, fixed = TRUE)
+        })
 
   blanked_folders <- make_check_folders()
   blanked_parquet <- typed_replacement()
@@ -355,6 +460,14 @@ cat("\n[reviewed losses: only the same returns, with a reason, are accepted]\n")
           other_returns$returns_digest[other_returns$column == "n_employees"] <- strrep("0", 64L)
           identical(find_unreviewed_losses(losses, other_returns, folders$storage$uri)$column, "n_employees")
         })
+  check("a reviewed row made against another version of the published file does not cover the loss",
+        {
+          other_version <- reviewed
+          other_version$published_sha256[other_version$column == "n_employees"] <- strrep("0", 64L)
+          identical(find_unreviewed_losses(losses, other_version, folders$storage$uri)$column, "n_employees")
+        })
+  check("each loss carries the sha256 of the published file it was found in",
+        identical(losses$published_sha256, rep(sha256_of_file(file.path(folders$live_root, key_2010)), 3L)))
   check("a reviewed row for another live folder does not cover the loss",
         nrow(find_unreviewed_losses(losses, reviewed, "s3://another/folder")) == 3L)
 

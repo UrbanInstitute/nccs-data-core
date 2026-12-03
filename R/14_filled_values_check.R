@@ -20,7 +20,10 @@
 #                       would put in its place.
 #   return              One (ein, tax_period) pair. A published file may
 #                       hold several rows for one return.
-#   blank               NA, or text of length zero (`is_blank_value()`).
+#   blank               NA, or text of length zero (`is_blank_value()`). In
+#                       a CSV file, a cell that holds nothing or the two
+#                       letters NA is blank, because R and the pipeline
+#                       read both as "no value".
 #   loss                One of three things, counted per published file:
 #                       1. A lost value: a return and column where the
 #                          published file has a value and the replacement
@@ -31,33 +34,41 @@
 #                          published file and not in the replacement file.
 #                          The table of losses shows it under the column
 #                          name "(return absent)".
-#                       3. A lost row without a key: the replacement file
-#                          has fewer rows with a blank ein or tax_period
-#                          than the published file. Such rows cannot be
-#                          matched one to one, so only their number is
-#                          compared. Shown as "(rows without ein or
-#                          tax_period)".
+#                       3. A lost row without a key: a published row
+#                          with a blank ein or tax_period for which the
+#                          replacement file has no row with the same
+#                          value in every published column. Such a row
+#                          cannot be matched by its key, so it must be
+#                          there unchanged. Shown as "(rows without ein
+#                          or tax_period)".
 #   returns digest      The sha256 of the sorted list of the returns one
 #                       loss affects. Two losses with the same count but
-#                       different returns have different digests.
+#                       different returns have different digests. For a
+#                       lost row without a key, the list holds the whole
+#                       content of each lost row.
 #   reviewed loss       A loss that a person has looked at and accepted,
 #                       written as one row of
 #                       data/lookups/reviewed_filled_value_losses.csv with
 #                       the reason. The row names the live folder, the
-#                       key, the column, the exact count and the returns
-#                       digest, so it covers those returns and no others.
+#                       key, the column, the exact count, the returns
+#                       digest and the sha256 of the published file. So
+#                       it covers those returns in that version of the
+#                       published file, and nothing else.
 #
 # What this file does: it compares every replacement data file (CSV) with
 # the published file of the same key and stops when any loss is not a
 # reviewed loss. It also stops when a replacement parquet file does not
 # hold what the CSV file beside it holds: the same columns, the same number
-# of rows, and the same number of filled values in every column. The upload
+# of rows, and in every row the same values and the same blanks. The upload
 # sends both files, so the parquet file is tied to the CSV file that was
 # compared. It writes nothing to S3.
 #
 # What this file does not do:
 #   - It does not compare values that changed to another value. The
 #     comparison for the release note covers those.
+#   - It is not the whole of the checks before a release. The copies of
+#     the published files (R/13_pre_2012_copy_aside.R) and the counts of
+#     changed values for the release note are separate steps.
 #   - It does not cover the upload of the current CORE files, 2012 onward
 #     (`run_upload()` in R/08_upload.R). Only the pre-2012 CORE upload and
 #     the merged panel upload run it.
@@ -90,7 +101,16 @@ RETURN_ABSENT_LABEL <- "(return absent)"
 ROWS_WITHOUT_KEY_LABEL <- "(rows without ein or tax_period)"
 
 # The columns of the table of losses.
-LOSS_COLUMNS <- c("key", "column", "values_lost", "returns_digest")
+LOSS_COLUMNS <- c("key", "column", "values_lost", "returns_digest", "published_sha256")
+
+# What separates the values of one row when a whole row is written as one
+# text. It is a character no data value holds.
+VALUE_SEPARATOR <- "\x1f"
+
+# How far a number in a parquet file may be from the number in the CSV
+# file, as a share of the number. Reading the same digits twice can differ
+# in the last binary place.
+NUMBER_TOLERANCE <- 1e-9
 
 # How many losses the error message lists before it points to the full
 # table.
@@ -104,7 +124,9 @@ LOSSES_SHOWN_IN_MESSAGE <- 10L
 #' @return A data.table in which every column is text and a blank cell is
 #'   NA.
 #' @details Reading as text keeps the comparison about "filled or blank"
-#'   only. No value is converted, so no conversion can hide a blank.
+#'   only. No value is converted, so no conversion can hide a blank. A
+#'   cell that holds the two letters NA is read as blank, as the pipeline
+#'   and R's own readers do.
 read_rows_as_text <- function(path) {
   rows_as_text <- data.table::fread(path, colClasses = "character", na.strings = c("", "NA"))
 
@@ -201,6 +223,67 @@ find_loss_in_column <- function(column_name,
   return(describe_one_loss(column_name, returns_losing_value))
 }
 
+#' Give one column of a table as text, or blanks when it is absent
+#'
+#' @param column_name The column wanted.
+#' @param rows A table read by `read_rows_as_text()`.
+#' @return A character vector with one entry per row. A blank value, or
+#'   every value of a column the table does not have, is text of length
+#'   zero.
+#' @details Used to write a whole row as one text.
+column_as_text_or_blank <- function(column_name, rows) {
+  if (!column_name %in% names(rows)) {
+    return(rep("", nrow(rows)))
+  }
+
+  column_text <- as.character(rows[[column_name]])
+  column_text[is_blank_value(column_text)] <- ""
+
+  return(column_text)
+}
+
+#' Write each row of a table as one text
+#'
+#' @param rows A table read by `read_rows_as_text()`.
+#' @param column_names The columns to write, in this order.
+#' @return A character vector with one entry per row: the values of the
+#'   named columns, separated by `VALUE_SEPARATOR`.
+#' @details Two rows give the same text only when they hold the same value
+#'   in every named column.
+rows_as_one_text <- function(rows, column_names) {
+  columns_as_text <- purrr::map(column_names, column_as_text_or_blank, rows = rows)
+  row_text <- do.call(paste, c(columns_as_text, sep = VALUE_SEPARATOR))
+
+  # paste() of no rows gives one empty text; a table with no rows has none.
+  return(row_text[seq_len(nrow(rows))])
+}
+
+#' Find the published rows without a key that the replacement lacks
+#'
+#' @param published_rows_without_key The published rows whose `ein` or
+#'   `tax_period` is blank.
+#' @param replacement_rows_without_key The replacement rows whose `ein`
+#'   or `tax_period` is blank.
+#' @return A one-row tibble: `column` (`ROWS_WITHOUT_KEY_LABEL`),
+#'   `values_lost` (the number of lost rows) and `returns_digest`.
+#' @details A published row is lost when the replacement has no row with
+#'   the same value in every published column. When the published file
+#'   holds the same row three times and the replacement twice, one row is
+#'   lost. The digest covers the content of each lost row.
+find_lost_rows_without_key <- function(published_rows_without_key, replacement_rows_without_key) {
+  published_text <- rows_as_one_text(published_rows_without_key, names(published_rows_without_key))
+  replacement_text <- rows_as_one_text(replacement_rows_without_key, names(published_rows_without_key))
+
+  # Number the copies of identical rows, so the second copy of a published
+  # row is matched only by a second copy in the replacement.
+  published_numbered <- paste(published_text, data.table::rowidv(published_text), sep = VALUE_SEPARATOR)
+  replacement_numbered <- paste(replacement_text, data.table::rowidv(replacement_text), sep = VALUE_SEPARATOR)
+
+  lost_rows <- setdiff(published_numbered, replacement_numbered)
+
+  return(describe_one_loss(ROWS_WITHOUT_KEY_LABEL, lost_rows))
+}
+
 #' Find every loss of one published file
 #'
 #' @param published_rows The published file, read by `read_rows_as_text()`.
@@ -219,9 +302,11 @@ count_filled_values_lost <- function(published_rows, replacement_rows) {
   is_absent <- is_published_return & !published_identifiers %in% replacement_identifiers
   absent_returns <- describe_one_loss(RETURN_ABSENT_LABEL, published_identifiers[is_absent])
 
-  # Rows that cannot be matched to a return: only their number is compared.
-  rows_without_key_lost <- max(0L, sum(!is_published_return) - sum(is.na(replacement_identifiers)))
-  rows_without_key <- describe_one_loss(ROWS_WITHOUT_KEY_LABEL, character(0), values_lost = rows_without_key_lost)
+  # Rows that cannot be matched to a return must be there unchanged.
+  rows_without_key <- find_lost_rows_without_key(
+    published_rows[!is_published_return],
+    replacement_rows[is.na(replacement_identifiers)]
+  )
 
   # Line the replacement rows up with the published rows, return by return.
   is_in_both_files <- is_published_return & !is_absent
@@ -248,27 +333,57 @@ count_filled_values_lost <- function(published_rows, replacement_rows) {
 
 # ---- The parquet copy of a replacement file ----
 
-#' Count the filled values of every column
+#' Say whether filled parquet values equal the CSV file's values
 #'
-#' @param rows A table.
-#' @return A named integer vector: for each column, the number of rows
-#'   whose value is not blank.
-#' @details Used to compare a CSV file read as text with its parquet copy,
-#'   whose columns are typed. A count of filled values does not depend on
-#'   the type.
-count_filled_by_column <- function(rows) {
-  filled_by_column <- purrr::map_int(as.list(rows), count_filled_values)
+#' @param csv_text The CSV file's values as text, none of them blank.
+#' @param parquet_values The parquet copy's values for the same rows.
+#' @return A logical vector, one entry per value: TRUE where the two hold
+#'   the same value.
+#' @details The parquet copy has typed columns and the CSV file is read as
+#'   text, so the text is read as the parquet column's type first. Numbers
+#'   may differ by `NUMBER_TOLERANCE`. Any other type is compared as text.
+is_same_value <- function(csv_text, parquet_values) {
+  is_plain_number <- is.numeric(parquet_values) && !inherits(parquet_values, "integer64")
 
-  return(filled_by_column)
+  if (is.logical(parquet_values)) {
+    return(as.logical(csv_text) == parquet_values)
+  }
+
+  if (is_plain_number) {
+    csv_numbers <- suppressWarnings(as.numeric(csv_text))
+    allowed_difference <- NUMBER_TOLERANCE * pmax(1, abs(parquet_values))
+    is_close <- abs(csv_numbers - parquet_values) <= allowed_difference
+
+    return(!is.na(is_close) & is_close)
+  }
+
+  return(csv_text == as.character(parquet_values))
 }
 
-#' Count the values of one column that are not blank
+#' Say whether one parquet column holds what the CSV column holds
 #'
-#' @param column_values One column of a table, as a vector.
-#' @return The number of values that are not blank, as one integer.
-#' @details Blank is defined by `is_blank_value()`.
-count_filled_values <- function(column_values) {
-  return(sum(!is_blank_value(column_values)))
+#' @param column_name The column to compare.
+#' @param csv_rows The CSV file, read by `read_rows_as_text()`.
+#' @param parquet_rows The parquet copy, with the same number of rows in
+#'   the same order.
+#' @return TRUE when, row by row, both are blank or both hold the same
+#'   value. FALSE otherwise.
+#' @details Comparing row by row is the point: two columns with the same
+#'   number of filled values can still hold them on different rows.
+is_same_column <- function(column_name, csv_rows, parquet_rows) {
+  csv_text <- csv_rows[[column_name]]
+  parquet_values <- parquet_rows[[column_name]]
+
+  csv_is_blank <- is_blank_value(csv_text)
+  parquet_is_blank <- is_blank_value(parquet_values)
+
+  if (!identical(csv_is_blank, parquet_is_blank)) {
+    return(FALSE)
+  }
+
+  is_filled <- !csv_is_blank
+
+  return(all(is_same_value(csv_text[is_filled], parquet_values[is_filled])))
 }
 
 #' Stop when a parquet copy does not hold what its CSV file holds
@@ -276,8 +391,8 @@ count_filled_values <- function(column_values) {
 #' @param csv_rows The replacement CSV file, read by `read_rows_as_text()`.
 #' @param parquet_path Where the parquet copy would be.
 #' @return TRUE, invisibly. Stops when the parquet copy has other columns,
-#'   another number of rows, or another number of filled values in any
-#'   column, and names what differs.
+#'   another number of rows, or a column that differs in any row
+#'   (`is_same_column()`), and names what differs.
 #' @details The upload sends the parquet copy with the CSV file, but only
 #'   the CSV file is compared with the published file. This ties the two
 #'   together. When there is no parquet copy, there is nothing to send and
@@ -300,14 +415,12 @@ stop_if_parquet_differs_from_csv <- function(csv_rows, parquet_path) {
     stop("The parquet file has ", nrow(parquet_rows), " rows and the CSV file has ", nrow(csv_rows), " rows.")
   }
 
-  csv_filled <- count_filled_by_column(csv_rows)
-  parquet_filled <- count_filled_by_column(parquet_rows)[names(csv_filled)]
-  differing_columns <- names(csv_filled)[csv_filled != parquet_filled]
+  is_same <- purrr::map_lgl(names(csv_rows), is_same_column, csv_rows = csv_rows, parquet_rows = parquet_rows)
 
-  if (length(differing_columns) > 0L) {
+  if (!all(is_same)) {
     stop(
-      "The parquet file and the CSV file have different numbers of filled values in: ",
-      paste(differing_columns, collapse = ", ")
+      "The parquet file and the CSV file differ in: ",
+      paste(names(csv_rows)[!is_same], collapse = ", ")
     )
   }
 
@@ -357,12 +470,14 @@ list_replacement_data_keys <- function(replacement_root) {
 #' @param replacement_root The local folder the upload would send.
 #' @param scratch_root Local folder for the short-lived download of the
 #'   published file.
-#' @return A tibble: `key`, `column`, `values_lost`, `returns_digest`. No
-#'   rows when nothing is lost, or when the live folder has no file with
-#'   this key (a new file replaces nothing).
+#' @return A tibble: `key`, `column`, `values_lost`, `returns_digest`,
+#'   `published_sha256` (the sha256 of the published file compared). No
+#'   rows when nothing is lost, or when the live folder has neither a CSV
+#'   file nor a parquet file with this key (a new file replaces nothing).
 #' @details First stops if the replacement parquet copy does not hold what
 #'   the replacement CSV file holds (`stop_if_parquet_differs_from_csv()`),
-#'   for a new file too. The downloaded published file is removed
+#'   for a new file too. Stops if the live folder has the parquet file
+#'   and not the CSV file. The downloaded published file is removed
 #'   afterwards.
 count_filled_values_lost_for_key <- function(key, live_storage, replacement_root, scratch_root) {
   replacement_rows <- read_rows_as_text(file.path(replacement_root, key))
@@ -372,10 +487,17 @@ count_filled_values_lost_for_key <- function(key, live_storage, replacement_root
     file.path(replacement_root, sub("\\.csv$", ".parquet", key))
   )
 
+  parquet_key <- sub("\\.csv$", ".parquet", key)
+
   if (!live_storage$exists(key)) {
+    # A file is new only when neither form of it is published.
+    if (live_storage$exists(parquet_key)) {
+      stop("The live folder has a parquet file and no CSV file for this key, so there is nothing to compare with.")
+    }
+
     no_losses <- tibble::tibble(
-      key = character(0), column = character(0),
-      values_lost = integer(0), returns_digest = character(0)
+      key = character(0), column = character(0), values_lost = integer(0),
+      returns_digest = character(0), published_sha256 = character(0)
     )
 
     return(no_losses)
@@ -385,6 +507,7 @@ count_filled_values_lost_for_key <- function(key, live_storage, replacement_root
   live_storage$download(key, published_path)
 
   losses_of_file <- count_filled_values_lost(read_rows_as_text(published_path), replacement_rows)
+  published_sha256 <- sha256_of_file(published_path)
 
   unlink(published_path)
 
@@ -392,7 +515,8 @@ count_filled_values_lost_for_key <- function(key, live_storage, replacement_root
     key = rep(key, nrow(losses_of_file)),
     column = losses_of_file$column,
     values_lost = losses_of_file$values_lost,
-    returns_digest = losses_of_file$returns_digest
+    returns_digest = losses_of_file$returns_digest,
+    published_sha256 = rep(published_sha256, nrow(losses_of_file))
   )
 
   return(losses_for_key)
@@ -453,20 +577,18 @@ find_filled_values_lost <- function(live_storage,
 #' @return TRUE when the comparison finished without an error and gave a
 #'   table of losses.
 #' @details `parallel_map()` puts an error object in the list when a worker
-#'   process dies, so the shape is checked before the content. A result
+#'   process dies, and an error object is a list too. A result
 #'   that is not a table with the columns of the table of losses is not
 #'   read as "nothing lost".
 is_compared_result <- function(safely_result) {
-  has_safely_shape <- is.list(safely_result) && all(c("result", "error") %in% names(safely_result))
-
-  if (!has_safely_shape || !is.null(safely_result$error)) {
+  if (!is.list(safely_result)) {
     return(FALSE)
   }
 
-  is_table_of_losses <- is.data.frame(safely_result$result) &&
-    identical(names(safely_result$result), LOSS_COLUMNS)
+  finished_without_error <- is.null(safely_result$error)
+  gave_table_of_losses <- identical(names(safely_result$result), LOSS_COLUMNS)
 
-  return(is_table_of_losses)
+  return(finished_without_error && gave_table_of_losses)
 }
 
 #' Describe one failed comparison for the error message
@@ -496,7 +618,7 @@ describe_failed_comparison <- function(key, safely_result) {
 #'
 #' @param reviewed_losses_path The CSV file of reviewed losses.
 #' @return A tibble: `live_folder`, `key`, `column`, `values_lost`
-#'   (integer), `returns_digest` and `reason`.
+#'   (integer), `returns_digest`, `published_sha256` and `reason`.
 #' @details Stops when a column is absent or a reason is blank. A reviewed
 #'   loss with no reason is not reviewed.
 read_reviewed_losses <- function(reviewed_losses_path = REVIEWED_LOSSES_PATH) {
@@ -506,7 +628,7 @@ read_reviewed_losses <- function(reviewed_losses_path = REVIEWED_LOSSES_PATH) {
     na.strings = ""
   ))
 
-  expected_columns <- c("live_folder", "key", "column", "values_lost", "returns_digest", "reason")
+  expected_columns <- c("live_folder", "key", "column", "values_lost", "returns_digest", "published_sha256", "reason")
   absent_columns <- setdiff(expected_columns, names(reviewed_losses))
 
   if (length(absent_columns) > 0L) {
@@ -531,17 +653,18 @@ read_reviewed_losses <- function(reviewed_losses_path = REVIEWED_LOSSES_PATH) {
 #' @param live_folder The live folder the losses were found in, as text
 #'   (the storage's `uri`).
 #' @return The rows of `losses` with no reviewed loss for the same live
-#'   folder, key, column, count and returns digest.
-#' @details The count and the digest must both be equal. A reviewed loss
-#'   of 40 values does not cover a loss of 41, and it does not cover a loss
-#'   of 40 values on other returns: those have not been looked at.
+#'   folder, key, column, count, returns digest and published file.
+#' @details All of them must be equal. A reviewed loss of 40 values does
+#'   not cover a loss of 41, or a loss of 40 values on other returns, or
+#'   the same loss against a later version of the published file: those
+#'   have not been looked at.
 find_unreviewed_losses <- function(losses, reviewed_losses, live_folder) {
   reviewed_here <- reviewed_losses[reviewed_losses$live_folder == live_folder, ]
 
   unreviewed_losses <- dplyr::anti_join(
     losses,
     reviewed_here,
-    by = c("key", "column", "values_lost", "returns_digest")
+    by = c("key", "column", "values_lost", "returns_digest", "published_sha256")
   )
 
   return(unreviewed_losses)

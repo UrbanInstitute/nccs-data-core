@@ -217,6 +217,35 @@ cat("\n[drop_repeated_returns: dues, column types, ties and rows that cannot be 
   check("membership dues are filled when the newest copy is from a file before 2011",
         drop_repeated_returns(copy(dues_copies))$membership_dues_assessments_sec170 == 20)
 
+  # Dues and program service revenue. The 2011 files count dues inside
+  # program service revenue; the 2010 file reports the two apart.
+  dues_inside_revenue <- data.table(
+    ein              = c("11-1111111", "11-1111111"),
+    tax_period       = c("201012",     "201012"),
+    source_file_year = c(2011L,        2010L),
+    program_service_revenue            = c(120, 100),
+    membership_dues_assessments_sec170 = c(NA,  20)
+  )
+  dues_inside_kept <- drop_repeated_returns(copy(dues_inside_revenue))
+  check("dues stay blank when program service revenue comes from a 2011 file",
+        dues_inside_kept$program_service_revenue == 120 && is.na(dues_inside_kept$membership_dues_assessments_sec170))
+
+  revenue_from_2010 <- copy(dues_inside_revenue)[source_file_year == 2011L, program_service_revenue := NA]
+  revenue_from_2010_kept <- drop_repeated_returns(revenue_from_2010)
+  check("dues are filled when program service revenue itself comes from the 2010 file",
+        revenue_from_2010_kept$program_service_revenue == 100 && revenue_from_2010_kept$membership_dues_assessments_sec170 == 20)
+
+  revenue_from_second_2011_copy <- data.table(
+    ein              = "11-1111111",
+    tax_period       = "201012",
+    source_file_year = c(2011L, 2011L, 2010L),
+    program_service_revenue            = c(NA, 120, 100),
+    membership_dues_assessments_sec170 = c(NA, NA,  20)
+  )
+  second_2011_kept <- drop_repeated_returns(revenue_from_second_2011_copy)
+  check("dues stay blank when program service revenue comes from a second 2011 copy",
+        second_2011_kept$program_service_revenue == 120 && is.na(second_2011_kept$membership_dues_assessments_sec170))
+
   # Column types: the newest copy holds a real zero, a real FALSE and three
   # blanks of different types.
   typed_copies <- data.table(
@@ -254,6 +283,14 @@ cat("\n[drop_repeated_returns: dues, column types, ties and rows that cannot be 
         nrow(tied_kept) == 1L && tied_kept$total_revenue == 100)
   check("a blank in that copy is filled from the other copy of the same file year",
         tied_kept$n_employees == 9)
+  check("the copies that share a file year with a newer-ordered copy are counted",
+        attr(tied_kept, "n_same_year_copies") == 1L)
+  check("a return with copies from different file years has no same-year copy",
+        attr(drop_repeated_returns(copy(dues_copies)), "n_same_year_copies") == 0L)
+  check("a table without source_file_year stops with a message that says why",
+        grepl("needs source_file_year",
+              tryCatch(drop_repeated_returns(data.table(ein = "11-1111111", tax_period = "201012")),
+                       error = function(e) conditionMessage(e))))
   check("reading the same two copies in the other order keeps the other one",
         drop_repeated_returns(copy(tied_copies[2:1]))$total_revenue == 200)
 

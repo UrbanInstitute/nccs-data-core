@@ -4,13 +4,19 @@ Run the filled values check before you ask the maintainer for the go-ahead to up
 
 The upload runs the same check by itself and refuses to send anything when the check stops. Running it first tells you the result before you ask.
 
-The check does not cover the upload of the current CORE files (2012 onward).
+What the check does not do:
+
+- It does not cover the upload of the current CORE files (2012 onward).
+- It does not look at a value that changed to another value.
+- It does not replace the other steps before a release: the copies of the published files, and the counts of changed values for the release note.
 
 In this guide, a "loss" is one of three things:
 
 - A lost value: the published file has a value for a return and column, and your file is blank there. A value that changes to another value is not a lost value.
 - An absent return: a return is in the published file and not in your file. The table shows it as `(return absent)`.
-- A lost row without a key: your file has fewer rows with a blank `ein` or `tax_period` than the published file. The table shows it as `(rows without ein or tax_period)`.
+- A lost row without a key: the published file has a row with a blank `ein` or `tax_period`, and your file has no row with the same value in every published column. The table shows it as `(rows without ein or tax_period)`.
+
+A cell that holds nothing, or the two letters `NA`, is blank.
 
 ## Before you start
 
@@ -34,11 +40,11 @@ In this guide, a "loss" is one of three things:
 
 3. If the check stopped, read the message.
 
-   If it says a file "could not be compared", the line under it gives the file and the reason. One reason is a parquet file that does not hold what the CSV file beside it holds. Rebuild that file and go back to step 1.
+   If it says a file "could not be compared", the line under it gives the file and the reason. One reason is a parquet file that does not hold, row by row, what the CSV file beside it holds. Another is a live folder that has the parquet file and not the CSV file. Find the cause, rebuild the file, and go back to step 1.
 
-   Otherwise, open the table the message names, `filled_values_lost.csv`. Each row gives a file, a column, the number of returns affected, and a code that stands for exactly those returns (`returns_digest`).
+   Otherwise, open the table the message names, `filled_values_lost.csv`. Each row gives a file, a column, the number of returns or rows affected, a code that stands for exactly those returns or rows (`returns_digest`), and a code that stands for the published file compared (`published_sha256`).
 
-4. Find the cause of each row. Compare the published file and your file for a few of the returns.
+4. Find the cause of each row. Compare the published file and your file until the cause explains the whole count, not only a few returns.
 
 5. If the loss is a defect, fix the code, rebuild, and go back to step 1.
 
@@ -51,6 +57,7 @@ In this guide, a "loss" is one of three things:
    | `column` | The column that loses values |
    | `values_lost` | The exact number of returns from the table |
    | `returns_digest` | The code from the table, copied whole |
+   | `published_sha256` | The second code from the table, copied whole |
    | `reason` | Why the loss is correct, in one sentence |
 
    Open a pull request with the new rows. After it is merged, go back to step 1.
@@ -59,4 +66,4 @@ In this guide, a "loss" is one of three things:
 
 ## If the check stops again after a rebuild
 
-The check accepts a recorded row only for the same returns. If a rebuild changes which returns are affected, the count or the code changes and the check stops again. Look at the difference before you change the row.
+The check accepts a recorded row only for the same returns or rows, against the same published file. If a rebuild changes what is affected, or someone uploads a new published file, a code changes and the check stops again. Look at the difference before you change the row.

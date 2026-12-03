@@ -346,6 +346,8 @@ harmonize_legacy_form <- function(form, xwalk, source_root, logger) {
   combined <- drop_repeated_returns(combined)
   log4r::info(logger, sprintf("Dropped %d repeated-return rows (same ein + tax_period; kept the newest NCCS file's copy)",
                               attr(combined, "n_dropped")))
+  log4r::info(logger, sprintf("Of the dropped rows, %d came from the same NCCS file year as the kept copy (the copy read first was kept)",
+                              attr(combined, "n_same_year_copies")))
   log4r::info(logger, sprintf("Filled %d blank values on %d returns from an older NCCS file's copy of the same return",
                               attr(combined, "n_values_filled"),
                               attr(combined, "n_returns_filled")))

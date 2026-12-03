@@ -151,6 +151,56 @@ cat("\n[drop_repeated_returns: one row per return, newest NCCS file wins]\n")
         tryCatch({ drop_repeated_returns(dt[, !"source_file_year"]); FALSE }, error = function(e) TRUE))
 }
 
+cat("\n[drop_repeated_returns: a blank value in the newest copy is filled from an older copy]\n")
+{
+  # Return A sits in the 2009, 2010 and 2011 files. Its 2011 copy has no
+  # dues and no name; its 2010 copy has dues but no name; its 2009 copy has
+  # both. Return B sits in two files and no copy has dues.
+  copies <- data.table(
+    ein                     = c("11-1111111", "11-1111111", "11-1111111", "22-2222222", "22-2222222", "33-3333333"),
+    tax_period              = c("201012",     "201012",     "201012",     "201012",     "201012",     NA),
+    source_file_year        = c(2009L,        2011L,        2010L,        2010L,        2011L,        2011L),
+    source_subsection_class = c("OLD-CLASS",  NA,           "MID-CLASS",  "MID-CLASS",  "NEW-CLASS",  "NEW-CLASS"),
+    total_revenue           = c(100,          150,          120,          7,            8,            1),
+    dues                    = c(40,           NA,           55,           NA,           NA,           NA),
+    organization_name       = c("OLDEST NAME", "",          NA,           "B NAME",     "B NAME",     NA)
+  )
+  kept <- drop_repeated_returns(copy(copies))
+  return_a <- kept[ein == "11-1111111"]
+  return_b <- kept[ein == "22-2222222"]
+
+  check("a value the newest copy has is kept, not replaced by an older one",
+        return_a$total_revenue == 150)
+  check("a blank value is filled from the next newest copy that has one",
+        return_a$dues == 55)
+  check("a blank text value is filled, skipping a copy where it is also blank",
+        return_a$organization_name == "OLDEST NAME")
+  check("source_file_year stays the newest file's year",
+        return_a$source_file_year == 2011L)
+  check("the column naming the kind of NCCS file is never filled",
+        is.na(return_a$source_subsection_class))
+  check("a value blank in every copy stays blank",
+        is.na(return_b$dues))
+  check("still one row per return",
+        nrow(return_a) == 1L && nrow(return_b) == 1L && nrow(kept) == 3L)
+  check("the number of filled values is recorded",
+        attr(kept, "n_values_filled") == 2L)
+  check("the filled count per column is recorded",
+        identical(attr(kept, "values_filled_by_column"), c(dues = 1L, organization_name = 1L)))
+  check("the number of returns with a filled value is recorded",
+        attr(kept, "n_returns_filled") == 1L)
+
+  no_repeats <- drop_repeated_returns(copy(copies[c(1L, 4L)]))
+  check("with no repeated return, nothing is filled",
+        attr(no_repeats, "n_values_filled") == 0L && attr(no_repeats, "n_returns_filled") == 0L)
+
+  check("the log line names the columns with the most filled values first",
+        describe_values_filled_by_column(c(dues = 1L, cash = 5L, name = 3L), n_columns_shown = 2L) ==
+          "cash=5, name=3 (3 columns in all)")
+  check("the log line says none when nothing was filled",
+        describe_values_filled_by_column(attr(no_repeats, "values_filled_by_column")) == "none")
+}
+
 cat("\n[legacy period end: rebuilt for the damaged 1999 file, checked on every other file]\n")
 {
   period_end_log_path <- tempfile(fileext = ".log")

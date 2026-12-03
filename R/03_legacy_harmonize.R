@@ -47,7 +47,9 @@
 #   - source_file_year records the year of the NCCS file each row came from.
 #     Yearly NCCS files carried returns forward, so one return can sit in
 #     several files; after the union, one row per (ein, tax_period) is kept,
-#     the one from the newest file (R/transforms/repeated_returns.R).
+#     the one from the newest file. A value that is blank in that row is
+#     taken from the next newest file's row for the same return
+#     (R/transforms/repeated_returns.R).
 #   - Crosswalk rows with harmonized_name == "" represent NCCS-appended BMF
 #     metadata that the schema-parity decision (docs/09) says to drop. They
 #     are filtered out before the rename step.
@@ -339,10 +341,23 @@ harmonize_legacy_form <- function(form, xwalk, source_root, logger) {
 
   # One return, one row. The yearly NCCS files carried returns forward, so
   # the same return sits in two or more files and would land in the same
-  # output year twice. Keep the copy from the newest file.
+  # output year twice. Keep the copy from the newest file, and fill what is
+  # blank in it from the next newest copy of the same return.
   combined <- drop_repeated_returns(combined)
   log4r::info(logger, sprintf("Dropped %d repeated-return rows (same ein + tax_period; kept the newest NCCS file's copy)",
                               attr(combined, "n_dropped")))
+  log4r::info(logger, sprintf("Filled %d blank values on %d returns from an older NCCS file's copy of the same return",
+                              attr(combined, "n_values_filled"),
+                              attr(combined, "n_returns_filled")))
+  log4r::info(logger, sprintf("Filled values by column: %s",
+                              describe_values_filled_by_column(attr(combined, "values_filled_by_column"))))
+
+  # is_501c3 was worked out file by file, before any value was filled. Where
+  # a subsection code is present, work it out again from that code, so a row
+  # whose code was just filled does not keep the answer for a blank code.
+  if (all(c("subsection_cd", "is_501c3") %in% names(combined))) {
+    combined[!is.na(subsection_cd), is_501c3 := subsection_cd == 3L]
+  }
 
   # Clamp tax_year to the plausibility window.
   #

@@ -19,6 +19,7 @@ source(here("R", "data.R"))
 source(here("R", "create_logger.R"))
 source(here("R", "aws_s3_sync.R"))
 source(here("R", "13_pre_2012_copy_aside.R"))
+source(here("R", "14_filled_values_check.R"))
 
 # ---- Step 1: promote harmonized data CSVs into processed/ ----
 
@@ -265,12 +266,16 @@ run_upload <- function(dry_run       = FALSE,
 #' Mirror of run_upload_merged().
 #'
 #' Stops before sending anything unless the published files have been copied
-#' aside (ADR 0057 Decision 5; see `stop_unless_copied_aside()`).
-#' `live_storage` is the folder that check reads; the tests pass a local one.
+#' aside (ADR 0057 Decision 5; see `stop_unless_copied_aside()`), and when
+#' the files to send would blank values that are published now (see
+#' `stop_if_filled_values_lost()` in `R/14_filled_values_check.R`).
+#' `live_storage` is the folder both checks read, and `processed_root` the
+#' local folder to send; the tests pass local ones.
 run_upload_legacy <- function(dry_run       = FALSE,
                               run_timestamp = format(Sys.time(), "%Y%m%dT%H%M%SZ", tz = "UTC"),
                               enable_upload = CONFIG$ENABLE_S3_UPLOAD,
-                              live_storage  = s3_storage(PRE_2012_LIVE_S3_URIS[["processed_legacy"]])) {
+                              live_storage  = s3_storage(PRE_2012_LIVE_S3_URIS[["processed_legacy"]]),
+                              processed_root = PATHS$processed_legacy) {
 
   dir.create(PATHS$logs_legacy, recursive = TRUE, showWarnings = FALSE)
   logger <- create_logger(file.path(PATHS$logs_legacy, "08_upload_log.txt"))
@@ -290,8 +295,12 @@ run_upload_legacy <- function(dry_run       = FALSE,
 
   stop_unless_copied_aside(live_storage, dry_run = dry_run)
 
+  # Operating rule: a republish may not blank values that are published
+  # now. Runs in a trial run too, and writes nothing to S3.
+  stop_if_filled_values_lost(live_storage, processed_root, logs_dir = PATHS$logs_legacy)
+
   rc <- sync_processed_tier(
-    processed_root = PATHS$processed_legacy,
+    processed_root = processed_root,
     s3_dest        = s3_uri(S3$processed_legacy_prefix),
     dry_run        = dry_run,
     gzip_html      = isTRUE(CONFIG$ENABLE_GZIP_HTML_UPLOAD),
@@ -324,7 +333,8 @@ run_upload_legacy <- function(dry_run       = FALSE,
 run_upload_merged <- function(dry_run       = FALSE,
                               run_timestamp = format(Sys.time(), "%Y%m%dT%H%M%SZ", tz = "UTC"),
                               enable_upload = CONFIG$ENABLE_S3_UPLOAD,
-                              live_storage  = s3_storage(PRE_2012_LIVE_S3_URIS[["processed_merged"]])) {
+                              live_storage  = s3_storage(PRE_2012_LIVE_S3_URIS[["processed_merged"]]),
+                              processed_root = PATHS$processed_merged) {
 
   dir.create(PATHS$logs_merged, recursive = TRUE, showWarnings = FALSE)
   logger <- create_logger(file.path(PATHS$logs_merged, "08_upload_log.txt"))
@@ -344,8 +354,12 @@ run_upload_merged <- function(dry_run       = FALSE,
 
   stop_unless_copied_aside(live_storage, dry_run = dry_run)
 
+  # Operating rule: a republish may not blank values that are published
+  # now. Runs in a trial run too, and writes nothing to S3.
+  stop_if_filled_values_lost(live_storage, processed_root, logs_dir = PATHS$logs_merged)
+
   rc <- sync_processed_tier(
-    processed_root = PATHS$processed_merged,
+    processed_root = processed_root,
     s3_dest        = s3_uri(S3$processed_merged_prefix),
     dry_run        = dry_run,
     gzip_html      = isTRUE(CONFIG$ENABLE_GZIP_HTML_UPLOAD),

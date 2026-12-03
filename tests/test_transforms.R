@@ -154,15 +154,17 @@ cat("\n[drop_repeated_returns: one row per return, newest NCCS file wins]\n")
 cat("\n[drop_repeated_returns: a blank value in the newest copy is filled from an older copy]\n")
 {
   # Return A sits in the 2009, 2010 and 2011 files. Its 2011 copy has no
-  # dues and no name; its 2010 copy has dues but no name; its 2009 copy has
-  # both. Return B sits in two files and no copy has dues.
+  # staff count and no name; its 2010 copy has a staff count but no name; its 2009 copy has
+  # both. Return B sits in two files and no copy has a staff count.
+  # Return A also has membership dues in its two older copies only.
   copies <- data.table(
     ein                     = c("11-1111111", "11-1111111", "11-1111111", "22-2222222", "22-2222222", "33-3333333"),
     tax_period              = c("201012",     "201012",     "201012",     "201012",     "201012",     NA),
     source_file_year        = c(2009L,        2011L,        2010L,        2010L,        2011L,        2011L),
     source_subsection_class = c("OLD-CLASS",  NA,           "MID-CLASS",  "MID-CLASS",  "NEW-CLASS",  "NEW-CLASS"),
     total_revenue           = c(100,          150,          120,          7,            8,            1),
-    dues                    = c(40,           NA,           55,           NA,           NA,           NA),
+    n_employees             = c(40,           NA,           55,           NA,           NA,           NA),
+    membership_dues_assessments_sec170 = c(900, NA,         950,          NA,           NA,           NA),
     organization_name       = c("OLDEST NAME", "",          NA,           "B NAME",     "B NAME",     NA)
   )
   kept <- drop_repeated_returns(copy(copies))
@@ -172,21 +174,23 @@ cat("\n[drop_repeated_returns: a blank value in the newest copy is filled from a
   check("a value the newest copy has is kept, not replaced by an older one",
         return_a$total_revenue == 150)
   check("a blank value is filled from the next newest copy that has one",
-        return_a$dues == 55)
+        return_a$n_employees == 55)
   check("a blank text value is filled, skipping a copy where it is also blank",
         return_a$organization_name == "OLDEST NAME")
   check("source_file_year stays the newest file's year",
         return_a$source_file_year == 2011L)
   check("the column naming the kind of NCCS file is never filled",
         is.na(return_a$source_subsection_class))
+  check("membership dues are never filled, because the 2011 files count them in program service revenue",
+        is.na(return_a$membership_dues_assessments_sec170))
   check("a value blank in every copy stays blank",
-        is.na(return_b$dues))
+        is.na(return_b$n_employees))
   check("still one row per return",
         nrow(return_a) == 1L && nrow(return_b) == 1L && nrow(kept) == 3L)
   check("the number of filled values is recorded",
         attr(kept, "n_values_filled") == 2L)
   check("the filled count per column is recorded",
-        identical(attr(kept, "values_filled_by_column"), c(dues = 1L, organization_name = 1L)))
+        identical(attr(kept, "values_filled_by_column"), c(n_employees = 1L, organization_name = 1L)))
   check("the number of returns with a filled value is recorded",
         attr(kept, "n_returns_filled") == 1L)
 

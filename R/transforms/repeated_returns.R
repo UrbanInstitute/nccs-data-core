@@ -21,16 +21,30 @@
 #   2. Where a value is blank in the newest copy, take it from the next
 #      newest copy that has one. A blank value never replaces a real one.
 #      Without this, a return repeated in the 2011 NCCS files lost every
-#      column those files do not carry (dues, lobbying amounts, the
+#      column those files do not carry (lobbying amounts, the
 #      supplemental balance sheet columns), although the 2010 files had
 #      them.
+#
+# One exception: membership dues are never filled. The 2011 NCCS files have
+# no dues column because they count dues inside program service revenue. In
+# every return checked (12,890 with dues above zero, tax years 2009 to
+# 2011), the 2011 file's program service revenue equals the older copy's
+# program service revenue plus its dues. Filling dues there would count the
+# same dollars twice.
 
 # The columns that identify a return.
 RETURN_KEY_COLUMNS <- c("ein", "tax_period")
 
 # Columns that describe where the kept row came from. They always describe
 # the newest copy, so they are never filled from an older copy.
-NEVER_FILLED_COLUMNS <- c("source_file_year", "source_subsection_class")
+COLUMNS_ABOUT_THE_KEPT_ROW <- c("source_file_year", "source_subsection_class")
+
+# Columns whose amount a newer NCCS file reports inside another column. A
+# blank there means "counted elsewhere", not "not known", so it stays blank.
+COLUMNS_COUNTED_ELSEWHERE_IN_NEWER_FILES <- c("membership_dues_assessments_sec170")
+
+# Every column that is never filled from an older copy.
+NEVER_FILLED_COLUMNS <- c(COLUMNS_ABOUT_THE_KEPT_ROW, COLUMNS_COUNTED_ELSEWHERE_IN_NEWER_FILES)
 
 #' Say which values of a column are blank
 #'
@@ -129,7 +143,9 @@ describe_values_filled_by_column <- function(values_filled_by_column, n_columns_
 #' `source_file_year` is kept, since a later file carries any correction
 #' NCCS made. A value that is blank in that row is then taken from the next
 #' newest copy that has one (ADR 0057 Decision 2). `source_file_year` and
-#' `source_subsection_class` always describe the newest copy.
+#' `source_subsection_class` always describe the newest copy. Membership
+#' dues are never filled, because the 2011 NCCS files count them inside
+#' program service revenue (see `NEVER_FILLED_COLUMNS`).
 #'
 #' Rows whose `tax_period` is missing are never treated as repeats and are
 #' all kept.

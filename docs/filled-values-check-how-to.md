@@ -1,10 +1,16 @@
-# How to check that an upload blanks no published value
+# How to check that an upload loses nothing that is published
 
-Run the filled values check before you ask the maintainer for the go-ahead to upload the pre-2012 CORE files or the merged panel. The check compares every file you would upload with the published file of the same name. It stops when a value that is published now would become blank. It changes nothing on S3.
+Run the filled values check before you ask the maintainer for the go-ahead to upload the pre-2012 CORE files or the merged panel. The check compares every file you would upload with the published file of the same name. It stops when a return or a value that is published now would be gone. It changes nothing on S3.
 
 The upload runs the same check by itself and refuses to send anything when the check stops. Running it first tells you the result before you ask.
 
-In this guide, a "lost value" is a return and column where the published file has a value and your file is blank. A value that changes to another value is not a lost value.
+The check does not cover the upload of the current CORE files (2012 onward).
+
+In this guide, a "loss" is one of three things:
+
+- A lost value: the published file has a value for a return and column, and your file is blank there. A value that changes to another value is not a lost value.
+- An absent return: a return is in the published file and not in your file. The table shows it as `(return absent)`.
+- A lost row without a key: your file has fewer rows with a blank `ein` or `tax_period` than the published file. The table shows it as `(rows without ein or tax_period)`.
 
 ## Before you start
 
@@ -26,7 +32,11 @@ In this guide, a "lost value" is a return and column where the published file ha
 
 2. If the check passed, put its last line in your request for the go-ahead, with the row counts and the counts of returns before and after.
 
-3. If the check stopped, open the table it names, `filled_values_lost.csv`. Each row gives a file, a column and the number of returns that lose a value.
+3. If the check stopped, read the message.
+
+   If it says a file "could not be compared", the line under it gives the file and the reason. One reason is a parquet file that does not hold what the CSV file beside it holds. Rebuild that file and go back to step 1.
+
+   Otherwise, open the table the message names, `filled_values_lost.csv`. Each row gives a file, a column, the number of returns affected, and a code that stands for exactly those returns (`returns_digest`).
 
 4. Find the cause of each row. Compare the published file and your file for a few of the returns.
 
@@ -40,12 +50,13 @@ In this guide, a "lost value" is a return and column where the published file ha
    | `key` | The file, as the table shows it, for example `2005/990pf/core_2005_990pf.csv` |
    | `column` | The column that loses values |
    | `values_lost` | The exact number of returns from the table |
+   | `returns_digest` | The code from the table, copied whole |
    | `reason` | Why the loss is correct, in one sentence |
 
    Open a pull request with the new rows. After it is merged, go back to step 1.
 
    Expected result: the check passes and its last line counts the reviewed rows.
 
-## If the count changes after a rebuild
+## If the check stops again after a rebuild
 
-The check accepts a reviewed row only when its count equals the count it finds. If a rebuild changes the count, the check stops again. Look at the difference before you change the row.
+The check accepts a recorded row only for the same returns. If a rebuild changes which returns are affected, the count or the code changes and the check stops again. Look at the difference before you change the row.

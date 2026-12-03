@@ -355,9 +355,7 @@ harmonize_legacy_form <- function(form, xwalk, source_root, logger) {
   # is_501c3 was worked out file by file, before any value was filled. Where
   # a subsection code is present, work it out again from that code, so a row
   # whose code was just filled does not keep the answer for a blank code.
-  if (all(c("subsection_cd", "is_501c3") %in% names(combined))) {
-    combined[!is.na(subsection_cd), is_501c3 := subsection_cd == 3L]
-  }
+  combined <- repair_is_501c3_after_fill(combined)
 
   # Clamp tax_year to the plausibility window.
   #

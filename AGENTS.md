@@ -29,7 +29,8 @@ upload function separate.
   provenance; repeated legacy returns keep the newest file's copy
   (ADR 0057, `R/transforms/repeated_returns.R`).
 - Harmonize rebuilds from all local source files. Before adding a year or
-  running on a fresh machine, rehydrate prior unpacked sources from S3.
+  running on a fresh machine, copy the earlier unpacked source files back
+  from S3.
   Follow `docs/07-developer-guide.qmd`; missing inputs silently lose rows.
 - Crosswalks drive renames. Edit BASELINE (regenerable) or OVERRIDES
   (user-authored), then regenerate FINAL. Never edit FINAL directly or
@@ -69,7 +70,8 @@ in the same turn when a new quirk appears or an entry becomes stale.
 - `docs/04-crosswalks.qmd`: BASELINE/OVERRIDES/FINAL workflow.
 - `docs/05-quality-gates.qmd`: pre/post checks and strict-mode behavior.
 - `docs/06-configuration.qmd`: paths and flags (`R/config.R`, `R/data.R`).
-- `docs/07-developer-guide.qmd`: rehydration, development and testing.
+- `docs/07-developer-guide.qmd`: copying source files back from S3,
+  development and testing.
 - `docs/08-output-schema.qmd`: columns and NA semantics.
 - `docs/09-legacy-harmonization.qmd`: legacy processing and panel merge.
 - `docs/10-ec2-batch-processing.qmd`: EC2 setup and operations.

@@ -389,8 +389,8 @@ values_as_numbers <- function(values) {
 #' @details A value gives digits only below `LARGEST_EXACT_WHOLE_NUMBER`,
 #'   because above it a decimal-capable number no longer holds every whole
 #'   number. Without this, 100000000000000 and 100000000000001 would count
-#'   as the same value under `NUMBER_TOLERANCE`. A larger whole number
-#'   equals another only as the same text (`is_same_value()`).
+#'   as the same value under `NUMBER_TOLERANCE`. `is_same_value()` says
+#'   how larger whole numbers are compared.
 whole_number_digits <- function(values) {
   numbers <- values_as_numbers(values)
   is_exact_whole_number <- !is.na(numbers) &
@@ -412,39 +412,54 @@ whole_number_digits <- function(values) {
 #' @param parquet_values The parquet copy's values for the same rows.
 #' @return A logical vector, one entry per value: TRUE where the two hold
 #'   the same value.
-#' @details Two values are the same in three cases. First, they are the
-#'   same text. Second, either is a whole number
-#'   (`whole_number_digits()`), and both have the same digits, so that
-#'   "1e+05" equals 100000 and no whole number equals another. Third,
-#'   neither is a whole number, the CSV text is a plain number
-#'   (`PLAIN_NUMBER_PATTERN`), the parquet column can hold a decimal part,
-#'   and the parquet value is that number within `NUMBER_TOLERANCE`. CSV
-#'   text with leading zeros never equals a number: a parquet file that
-#'   stores "00123" as 123 has lost the zeros.
+#' @details Two values are the same in four cases. First, they are the
+#'   same text. Second, either is a whole number below
+#'   `LARGEST_EXACT_WHOLE_NUMBER` (`whole_number_digits()`), and both have
+#'   the same digits, so that "1e+05" equals 100000 and no whole number
+#'   equals another. Third, both are larger whole numbers, the parquet
+#'   column is a decimal-capable number column, and the two numbers are
+#'   exactly equal. Fourth, one of them has a decimal part, the CSV text is
+#'   a plain number (`PLAIN_NUMBER_PATTERN`), the parquet column can hold a
+#'   decimal part, and the parquet value is that number within
+#'   `NUMBER_TOLERANCE`. CSV text with leading zeros never equals a number:
+#'   a parquet file that stores "00123" as 123 has lost the zeros.
 is_same_value <- function(csv_text, parquet_values) {
   is_same_text <- csv_text == as.character(parquet_values)
 
   # Whole numbers must have the same digits.
   csv_digits <- whole_number_digits(csv_text)
   parquet_digits <- whole_number_digits(parquet_values)
-  either_is_whole_number <- !is.na(csv_digits) | !is.na(parquet_digits)
+  either_has_digits <- !is.na(csv_digits) | !is.na(parquet_digits)
+  both_have_digits <- !is.na(csv_digits) & !is.na(parquet_digits)
   is_same_whole_number <- rep(FALSE, length(csv_text))
-  both_are_whole_numbers <- !is.na(csv_digits) & !is.na(parquet_digits)
-  is_same_whole_number[both_are_whole_numbers] <-
-    csv_digits[both_are_whole_numbers] == parquet_digits[both_are_whole_numbers]
+  is_same_whole_number[both_have_digits] <- csv_digits[both_have_digits] == parquet_digits[both_have_digits]
 
-  # Numbers with a decimal part may differ in the last binary place.
+  # Whole numbers too large for digits must be exactly equal, and only a
+  # decimal-capable number column is compared this way. Text and 64-bit
+  # whole numbers of this size are equal only as the same text.
   csv_numbers <- values_as_numbers(csv_text)
   parquet_numbers <- values_as_numbers(parquet_values)
+  both_are_numbers <- !is.na(csv_numbers) & !is.na(parquet_numbers)
+  either_has_decimal_part <- both_are_numbers &
+    (csv_numbers != round(csv_numbers) | parquet_numbers != round(parquet_numbers))
+  is_decimal_capable_column <- is.double(parquet_values) && !is_whole_number_column(parquet_values)
+  is_same_large_whole_number <- both_are_numbers &
+    !either_has_digits &
+    !either_has_decimal_part &
+    is_decimal_capable_column &
+    csv_numbers == parquet_numbers
+
+  # Numbers with a decimal part may differ in the last binary place.
   allowed_difference <- NUMBER_TOLERANCE * abs(parquet_numbers)
   is_close <- abs(csv_numbers - parquet_numbers) <= allowed_difference
   can_hold_decimal_part <- !is_whole_number_column(parquet_values)
-  is_same_decimal_number <- !either_is_whole_number &
+  is_same_decimal_number <- both_are_numbers &
+    !either_has_digits &
+    either_has_decimal_part &
     can_hold_decimal_part &
-    !is.na(is_close) &
     is_close
 
-  return(is_same_text | is_same_whole_number | is_same_decimal_number)
+  return(is_same_text | is_same_whole_number | is_same_large_whole_number | is_same_decimal_number)
 }
 
 #' Say whether one parquet column holds what the CSV column holds
@@ -568,17 +583,17 @@ list_replacement_data_keys <- function(replacement_root) {
 #'   for a new file too. Stops if the live folder has the parquet file
 #'   and not the CSV file, or if the published parquet file does not hold
 #'   what the published CSV file holds: the comparison reads the CSV file,
-#'   so the CSV file must stand for both. The downloaded published files
-#'   are removed afterwards.
+#'   so the CSV file must stand for both. Stops if the live folder has a
+#'   parquet file and the replacement has none, because the upload deletes
+#'   nothing and the old parquet file would stay beside the new CSV file.
+#'   The downloaded published files are removed afterwards.
 count_filled_values_lost_for_key <- function(key, live_storage, replacement_root, scratch_root) {
   replacement_rows <- read_rows_as_text(file.path(replacement_root, key))
 
-  stop_if_parquet_differs_from_csv(
-    replacement_rows,
-    file.path(replacement_root, sub("\\.csv$", ".parquet", key))
-  )
-
   parquet_key <- sub("\\.csv$", ".parquet", key)
+  replacement_parquet_path <- file.path(replacement_root, parquet_key)
+
+  stop_if_parquet_differs_from_csv(replacement_rows, replacement_parquet_path)
 
   if (!live_storage$exists(key)) {
     # A file is new only when neither form of it is published.
@@ -609,6 +624,12 @@ count_filled_values_lost_for_key <- function(key, live_storage, replacement_root
     on.exit(unlink(published_parquet_path), add = TRUE)
 
     stop_if_parquet_differs_from_csv(published_rows, published_parquet_path, "The published parquet file")
+
+    # The upload sends files and deletes none. Without a replacement
+    # parquet file, the old parquet file would stay beside the new CSV file.
+    if (!file.exists(replacement_parquet_path)) {
+      stop("The live folder has a parquet file for this key and the replacement has none, so the old parquet file would stay beside the new CSV file.")
+    }
   }
 
   losses_of_file <- count_filled_values_lost(published_rows, replacement_rows)

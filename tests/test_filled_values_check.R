@@ -417,6 +417,18 @@ cat("\n[parquet files: each one must hold what its checked CSV file holds]\n")
         ))
   check("a zero written with a minus sign equals zero",
         identical(is_same_value(c("-0", "-0.0"), c(0L, 0L)), c(TRUE, TRUE)))
+  check("two very large whole numbers in a decimal-capable column must be exactly equal",
+        identical(
+          is_same_value(c("10000000000000000", "10000000000000000", "1e+16"), c(10000000000000010, 10000000000000000, 10000000000000000)),
+          c(FALSE, TRUE, TRUE)
+        ))
+  check("two very large whole numbers held as text are equal only as the same text",
+        identical(
+          is_same_value(c("9007199254740993", "9007199254740993"), c("9007199254740992", "9007199254740993")),
+          c(FALSE, TRUE)
+        ))
+  check("a number with a decimal part equals the parquet number that differs in the last binary place only",
+        identical(is_same_value(c("0.3", "0.3"), c(0.1 + 0.2, 0.31)), c(TRUE, FALSE)))
   check("a number with leading zeros in the CSV does not equal a 64-bit whole number",
         identical(is_same_value("03000000000", bit64::as.integer64("3000000000")), FALSE))
   check("a number the parquet file holds as text equals the same number written another way",
@@ -459,6 +471,15 @@ cat("\n[parquet files: each one must hold what its checked CSV file holds]\n")
   agreeing_folders <- make_check_folders()
   write_parquet_file(agreeing_folders$live_root, parquet_key(key_2010),
                      data.table::fread(file.path(agreeing_folders$live_root, key_2010)))
+  check("a published parquet file with no replacement parquet file stops the check",
+        {
+          no_replacement_parquet_message <- error_message(
+            find_filled_values_lost(agreeing_folders$storage, agreeing_folders$replacement_root, workers = 1L)
+          )
+          grepl("the replacement has none", no_replacement_parquet_message, fixed = TRUE) &&
+            grepl(key_2010, no_replacement_parquet_message, fixed = TRUE)
+        })
+  write_parquet_file(agreeing_folders$replacement_root, parquet_key(key_2010), typed_replacement())
   check("a published parquet file that holds what its published CSV file holds lets the check go on",
         nrow(find_filled_values_lost(agreeing_folders$storage, agreeing_folders$replacement_root, workers = 1L)) == 3L)
 

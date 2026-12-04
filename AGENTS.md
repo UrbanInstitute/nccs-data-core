@@ -26,7 +26,8 @@ upload function separate.
 - Partition by tax year, the first four characters of valid `TAXPER`,
   never the publication or filing year. Legacy rows with invalid/missing
   periods fall back to the source-file year. `source_file_year` records
-  provenance; repeated legacy returns keep the newest file's copy
+  provenance; repeated legacy returns keep the newest file's copy, with
+  its blank values filled from older copies
   (ADR 0057, `R/transforms/repeated_returns.R`).
 - Harmonize rebuilds from all local source files. Before adding a year or
   running on a fresh machine, copy the earlier unpacked source files back

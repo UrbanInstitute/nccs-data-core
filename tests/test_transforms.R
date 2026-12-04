@@ -151,6 +151,182 @@ cat("\n[drop_repeated_returns: one row per return, newest NCCS file wins]\n")
         tryCatch({ drop_repeated_returns(dt[, !"source_file_year"]); FALSE }, error = function(e) TRUE))
 }
 
+cat("\n[drop_repeated_returns: a blank value in the newest copy is filled from an older copy]\n")
+{
+  # Return A sits in the 2009, 2010 and 2011 files. Its 2011 copy has no
+  # staff count and no name; its 2010 copy has a staff count but no name; its 2009 copy has
+  # both. Return B sits in two files and no copy has a staff count.
+  # Return A also has membership dues in its two older copies only.
+  copies <- data.table(
+    ein                     = c("11-1111111", "11-1111111", "11-1111111", "22-2222222", "22-2222222", "33-3333333"),
+    tax_period              = c("201012",     "201012",     "201012",     "201012",     "201012",     NA),
+    source_file_year        = c(2009L,        2011L,        2010L,        2010L,        2011L,        2011L),
+    source_subsection_class = c("OLD-CLASS",  NA,           "MID-CLASS",  "MID-CLASS",  "NEW-CLASS",  "NEW-CLASS"),
+    total_revenue           = c(100,          150,          120,          7,            8,            1),
+    n_employees             = c(40,           NA,           55,           NA,           NA,           NA),
+    membership_dues_assessments_sec170 = c(900, NA,         950,          NA,           NA,           NA),
+    organization_name       = c("OLDEST NAME", "",          NA,           "B NAME",     "B NAME",     NA)
+  )
+  kept <- drop_repeated_returns(copy(copies))
+  return_a <- kept[ein == "11-1111111"]
+  return_b <- kept[ein == "22-2222222"]
+
+  check("a value the newest copy has is kept, not replaced by an older one",
+        return_a$total_revenue == 150)
+  check("a blank value is filled from the next newest copy that has one",
+        return_a$n_employees == 55)
+  check("a blank text value is filled, skipping a copy where it is also blank",
+        return_a$organization_name == "OLDEST NAME")
+  check("source_file_year stays the newest file's year",
+        return_a$source_file_year == 2011L)
+  check("the column naming the kind of NCCS file is never filled",
+        is.na(return_a$source_subsection_class))
+  check("membership dues are not filled when the newest copy is from a 2011 file, which counts them in program service revenue",
+        is.na(return_a$membership_dues_assessments_sec170))
+  check("a value blank in every copy stays blank",
+        is.na(return_b$n_employees))
+  check("still one row per return",
+        nrow(return_a) == 1L && nrow(return_b) == 1L && nrow(kept) == 3L)
+  check("the number of filled values is recorded",
+        attr(kept, "n_values_filled") == 2L)
+  check("the filled count per column is recorded",
+        identical(attr(kept, "values_filled_by_column"), c(n_employees = 1L, organization_name = 1L)))
+  check("the number of returns with a filled value is recorded",
+        attr(kept, "n_returns_filled") == 1L)
+
+  no_repeats <- drop_repeated_returns(copy(copies[c(1L, 4L)]))
+  check("with no repeated return, nothing is filled",
+        attr(no_repeats, "n_values_filled") == 0L && attr(no_repeats, "n_returns_filled") == 0L)
+
+  check("the log line names the columns with the most filled values first",
+        describe_values_filled_by_column(c(dues = 1L, cash = 5L, name = 3L), n_columns_shown = 2L) ==
+          "cash=5, name=3 (3 columns in all)")
+  check("the log line says none when nothing was filled",
+        describe_values_filled_by_column(attr(no_repeats, "values_filled_by_column")) == "none")
+}
+
+cat("\n[drop_repeated_returns: dues, column types, ties and rows that cannot be matched]\n")
+{
+  # Dues: the newest copy is from the 2010 file, which has a dues column.
+  dues_copies <- data.table(
+    ein              = c("11-1111111", "11-1111111"),
+    tax_period       = c("200912",     "200912"),
+    source_file_year = c(2009L,        2010L),
+    membership_dues_assessments_sec170 = c(20, NA)
+  )
+  check("membership dues are filled when the newest copy is from a file before 2011",
+        drop_repeated_returns(copy(dues_copies))$membership_dues_assessments_sec170 == 20)
+
+  # Dues and program service revenue. The 2011 files count dues inside
+  # program service revenue; the 2010 file reports the two apart.
+  dues_inside_revenue <- data.table(
+    ein              = c("11-1111111", "11-1111111"),
+    tax_period       = c("201012",     "201012"),
+    source_file_year = c(2011L,        2010L),
+    program_service_revenue            = c(120, 100),
+    membership_dues_assessments_sec170 = c(NA,  20)
+  )
+  dues_inside_kept <- drop_repeated_returns(copy(dues_inside_revenue))
+  check("dues stay blank when program service revenue comes from a 2011 file",
+        dues_inside_kept$program_service_revenue == 120 && is.na(dues_inside_kept$membership_dues_assessments_sec170))
+
+  revenue_from_2010 <- copy(dues_inside_revenue)[source_file_year == 2011L, program_service_revenue := NA]
+  revenue_from_2010_kept <- drop_repeated_returns(revenue_from_2010)
+  check("dues are filled when program service revenue itself comes from the 2010 file",
+        revenue_from_2010_kept$program_service_revenue == 100 && revenue_from_2010_kept$membership_dues_assessments_sec170 == 20)
+
+  revenue_from_second_2011_copy <- data.table(
+    ein              = "11-1111111",
+    tax_period       = "201012",
+    source_file_year = c(2011L, 2011L, 2010L),
+    program_service_revenue            = c(NA, 120, 100),
+    membership_dues_assessments_sec170 = c(NA, NA,  20)
+  )
+  second_2011_kept <- drop_repeated_returns(revenue_from_second_2011_copy)
+  check("dues stay blank when program service revenue comes from a second 2011 copy",
+        second_2011_kept$program_service_revenue == 120 && is.na(second_2011_kept$membership_dues_assessments_sec170))
+
+  # Column types: the newest copy holds a real zero, a real FALSE and three
+  # blanks of different types.
+  typed_copies <- data.table(
+    ein              = c("11-1111111", "11-1111111"),
+    tax_period       = c("200512",     "200512"),
+    source_file_year = c(2006L,        2005L),
+    amount_zero      = c(0,            500),
+    flag_false       = c(FALSE,        TRUE),
+    count_blank      = c(NA_integer_,  7L),
+    flag_blank       = c(NA,           TRUE),
+    amount_blank     = c(NA_real_,     2.5)
+  )
+  typed_kept <- drop_repeated_returns(copy(typed_copies))
+  check("a zero in the newest copy is a value and is kept",
+        typed_kept$amount_zero == 0)
+  check("a FALSE in the newest copy is a value and is kept",
+        identical(typed_kept$flag_false, FALSE))
+  check("a blank whole number is filled and stays a whole number",
+        identical(typed_kept$count_blank, 7L))
+  check("a blank yes/no value is filled and stays a yes/no value",
+        identical(typed_kept$flag_blank, TRUE))
+  check("a blank amount is filled and stays a number",
+        identical(typed_kept$amount_blank, 2.5))
+
+  # Ties: two copies from the same file year. The copy read first is kept.
+  tied_copies <- data.table(
+    ein              = c("11-1111111", "11-1111111"),
+    tax_period       = c("201012",     "201012"),
+    source_file_year = c(2010L,        2010L),
+    total_revenue    = c(100,          200),
+    n_employees      = c(NA,           9)
+  )
+  tied_kept <- drop_repeated_returns(copy(tied_copies))
+  check("of two copies from the same file year, the one read first is kept",
+        nrow(tied_kept) == 1L && tied_kept$total_revenue == 100)
+  check("a blank in that copy is filled from the other copy of the same file year",
+        tied_kept$n_employees == 9)
+  check("the copies that share a file year with a newer-ordered copy are counted",
+        attr(tied_kept, "n_same_year_copies") == 1L)
+  check("a return with copies from different file years has no same-year copy",
+        attr(drop_repeated_returns(copy(dues_copies)), "n_same_year_copies") == 0L)
+  check("a table without source_file_year stops with a message that says why",
+        grepl("needs source_file_year",
+              tryCatch(drop_repeated_returns(data.table(ein = "11-1111111", tax_period = "201012")),
+                       error = function(e) conditionMessage(e))))
+  check("reading the same two copies in the other order keeps the other one",
+        drop_repeated_returns(copy(tied_copies[2:1]))$total_revenue == 200)
+
+  # Rows that cannot be matched to a return are all kept and never filled.
+  unmatched_copies <- data.table(
+    ein              = c("11-1111111", "11-1111111", NA,       NA,       "",       ""),
+    tax_period       = c("",           "",           "200512", "200512", "200512", "200512"),
+    source_file_year = c(2005L,        2006L,        2005L,    2006L,    2005L,    2006L),
+    total_revenue    = c(1,            NA,           3,        NA,       5,        NA)
+  )
+  unmatched_kept <- drop_repeated_returns(copy(unmatched_copies))
+  check("rows with a tax period of length zero are never treated as repeats",
+        sum(unmatched_kept$tax_period == "", na.rm = TRUE) == 2L)
+  check("rows with no EIN are never treated as repeats, even with the same tax period",
+        sum(is.na(unmatched_kept$ein)) == 2L && sum(unmatched_kept$ein == "", na.rm = TRUE) == 2L)
+  check("rows that cannot be matched are never filled",
+        sum(is.na(unmatched_kept$total_revenue)) == 3L && attr(unmatched_kept, "n_values_filled") == 0L)
+}
+
+cat("\n[repair_is_501c3_after_fill: the yes/no column follows a filled subsection code]\n")
+{
+  filled_rows <- data.table(
+    subsection_cd = c(3L,    4L,   NA,    NA),
+    is_501c3      = c(FALSE, TRUE, FALSE, NA)
+  )
+  repaired <- repair_is_501c3_after_fill(copy(filled_rows))
+  check("a filled code 3 makes the row a 501(c)(3)",
+        identical(repaired$is_501c3[1], TRUE))
+  check("a filled code other than 3 makes the row not a 501(c)(3)",
+        identical(repaired$is_501c3[2], FALSE))
+  check("a row with a blank code keeps the answer it had",
+        identical(repaired$is_501c3[3:4], c(FALSE, NA)))
+  check("a table without the two columns is returned unchanged",
+        identical(repair_is_501c3_after_fill(data.table(ein = "11-1111111")), data.table(ein = "11-1111111")))
+}
+
 cat("\n[legacy period end: rebuilt for the damaged 1999 file, checked on every other file]\n")
 {
   period_end_log_path <- tempfile(fileext = ".log")

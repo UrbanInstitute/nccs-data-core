@@ -413,6 +413,68 @@ check(
   }
 )
 
+# ---- The second copy-aside folder (ADR 0057, amended 2026-12-03) ----
+
+check(
+  "the second copy-aside folder is _superseded-2026-12",
+  PRE_2012_SECOND_COPY_ASIDE_FOLDER == "_superseded-2026-12"
+)
+
+check(
+  "the pre-2012 CORE upload needs both copy-aside folders, the merged panel upload the first",
+  identical(
+    PRE_2012_COPY_ASIDE_FOLDERS_NEEDED,
+    list(
+      processed_legacy = c("_superseded-2026-11", "_superseded-2026-12"),
+      processed_merged = "_superseded-2026-11"
+    )
+  )
+)
+
+check(
+  "the copy step can write the second folder, and leaves the first folder as it was",
+  {
+    twice_folders <- make_copied_folders()
+    first_list_before <- sha256_of_file(file.path(twice_folders$live_root, copy_key("_manifest.json")))
+    write_text_file(twice_folders$live_root, key_2010_csv, "published on 24 November")
+    second_work_root <- tempfile("second_work_")
+    write_copy_aside_plan(
+      twice_folders$storage,
+      file.path(second_work_root, "originals"),
+      file.path(second_work_root, "copy_aside_plan.json"),
+      years = small_years
+    )
+    run_pre_2012_copy_aside(
+      second_work_root, twice_folders$storage, small_description,
+      copy_aside_folder = PRE_2012_SECOND_COPY_ASIDE_FOLDER
+    )
+    read_text_file(twice_folders$live_root, file.path(PRE_2012_SECOND_COPY_ASIDE_FOLDER, key_2010_csv)) == "published on 24 November" &&
+      read_text_file(twice_folders$live_root, copy_key(key_2010_csv)) != "published on 24 November" &&
+      sha256_of_file(file.path(twice_folders$live_root, copy_key("_manifest.json"))) == first_list_before &&
+      isTRUE(stop_unless_copied_aside(twice_folders$storage, copy_aside_folder = PRE_2012_SECOND_COPY_ASIDE_FOLDER))
+  }
+)
+
+check(
+  "the check for the second folder stops when only the first folder is there, and names the folder",
+  {
+    second_absent_message <- error_message(
+      stop_unless_copied_aside(make_copied_folders()$storage, copy_aside_folder = PRE_2012_SECOND_COPY_ASIDE_FOLDER)
+    )
+    grepl("have not been copied aside", second_absent_message) &&
+      grepl("_superseded-2026-12", second_absent_message, fixed = TRUE)
+  }
+)
+
+check(
+  "the pre-2012 CORE upload stops when the second copy-aside folder is absent",
+  grepl(
+    "_superseded-2026-12",
+    error_message(run_upload_legacy(enable_upload = TRUE, live_storage = make_copied_folders()$storage)),
+    fixed = TRUE
+  )
+)
+
 check(
   "an S3 storage and a local storage each say which folder they are",
   s3_storage("s3://nccsdata/processed_legacy/core")$uri == "s3://nccsdata/processed_legacy/core" &&

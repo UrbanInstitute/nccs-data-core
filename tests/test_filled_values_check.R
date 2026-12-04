@@ -399,6 +399,26 @@ cat("\n[parquet files: each one must hold what its checked CSV file holds]\n")
         identical(is_same_value(c("1000000000", "1000000000000"), c(1000000001, 1000000000999)), c(FALSE, FALSE)))
   check("a large whole number in a 64-bit column equals the same number written with an exponent",
         identical(is_same_value(c("3e+09", "3000000000"), bit64::as.integer64(c("3000000000", "3000000000"))), c(TRUE, TRUE)))
+  check("two whole numbers that differ by one are not equal, however large",
+        identical(
+          is_same_value(c("100000000000000", "9007199254740993"), bit64::as.integer64(c("100000000000001", "9007199254740992"))),
+          c(FALSE, FALSE)
+        ))
+  check("a large whole number in a decimal-capable column must have the same digits",
+        identical(is_same_value(c("100000000000000", "100000000000001"), c(100000000000001, 100000000000001)), c(FALSE, TRUE)))
+  check("a whole number does not equal a number with a decimal part close to it",
+        identical(is_same_value(c("100000000000000", "2"), c(100000000000000.5, 2.5)), c(FALSE, FALSE)))
+  check("a number with a decimal part never equals a whole-number column's value",
+        identical(is_same_value(c("2.5", "2.0"), c(2L, 2L)), c(FALSE, TRUE)))
+  check("a 64-bit whole number too large for a decimal-capable column equals its own digits only",
+        identical(
+          is_same_value(c("9007199254740993", "9007199254740993"), bit64::as.integer64(c("9007199254740993", "9007199254740995"))),
+          c(TRUE, FALSE)
+        ))
+  check("a zero written with a minus sign equals zero",
+        identical(is_same_value(c("-0", "-0.0"), c(0L, 0L)), c(TRUE, TRUE)))
+  check("a number with leading zeros in the CSV does not equal a 64-bit whole number",
+        identical(is_same_value("03000000000", bit64::as.integer64("3000000000")), FALSE))
   check("a number the parquet file holds as text equals the same number written another way",
         identical(is_same_value(c("1e2", "abc"), c("100", "abd")), c(TRUE, FALSE)))
   check("text with leading zeros does not equal the number without them",

@@ -40,7 +40,7 @@ A cell that holds nothing, or the two letters `NA`, is blank.
 
 3. If the check stopped, read the message.
 
-   If it says a file "could not be compared", the line under it gives the file and the reason. One reason is a parquet file that does not hold, row by row, what the CSV file beside it holds. Another is a live folder that has the parquet file and not the CSV file. Find the cause, rebuild the file, and go back to step 1.
+   If it says a file "could not be compared", the line under it gives the file and the reason. One reason is a parquet file that does not hold, row by row, what the CSV file beside it holds. Another is a live folder that has the parquet file and not the CSV file. A third is a CSV value written with leading zeros, such as "0100", that the parquet file holds as the number 100. The check treats the zeros as part of the value, because it cannot tell an amount from an identifier such as a ZIP code. Find the cause, rebuild the file, and go back to step 1.
 
    Otherwise, open the table the message names, `filled_values_lost.csv`. Each row gives a file, a column, the number of returns or rows affected, a code that stands for exactly those returns or rows (`returns_digest`), and a code that stands for the published file compared (`published_sha256`).
 

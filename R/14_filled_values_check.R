@@ -109,15 +109,25 @@ LOSS_COLUMNS <- c("key", "column", "values_lost", "returns_digest", "published_s
 # text. It is a character no data value holds.
 VALUE_SEPARATOR <- "\x1f"
 
-# How far a number in a parquet file may be from the number in the CSV
-# file, as a share of the number. Reading the same digits twice can differ
-# in the last binary place, which is about 2 parts in 10^16. This allows
-# 1 part in 10^14, so whole numbers below 10^14 must be equal exactly.
+# How far a number with a decimal part in a parquet file may be from the
+# number in the CSV file, as a share of the number. Reading the same digits
+# twice can differ in the last binary place, which is about 2 parts in
+# 10^16. This allows 1 part in 10^14. Whole numbers get no allowance: see
+# `whole_number_digits()`.
 NUMBER_TOLERANCE <- 1e-14
+
+# Below this size a decimal-capable number column holds every whole number
+# exactly, so two whole numbers below it can be compared digit by digit.
+LARGEST_EXACT_WHOLE_NUMBER <- 2^53
 
 # How a number is written when nothing about its spelling carries meaning:
 # no leading zeros, an optional decimal part, an optional exponent. Text
 # such as "00123" is not a number here, because its zeros are part of it.
+# The pipeline has no written list of which columns are numbers and which
+# are identifiers, so the check cannot tell an amount written "0100" from
+# an identifier such as a ZIP code. It treats both as text and stops. A
+# stop on an amount costs a person a few minutes; passing an identifier
+# that lost its zeros would publish a wrong value.
 PLAIN_NUMBER_PATTERN <- "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$"
 
 # How many losses the error message lists before it points to the full
@@ -341,19 +351,59 @@ count_filled_values_lost <- function(published_rows, replacement_rows) {
 
 # ---- The parquet copy of a replacement file ----
 
-#' Give parquet values as numbers where they can be read as numbers
+#' Say whether a column's type holds whole numbers only
 #'
-#' @param parquet_values One parquet column's values, of any type.
+#' @param values One column's values, of any type.
+#' @return TRUE for a whole-number column, of the ordinary or the 64-bit
+#'   kind. FALSE for every other type.
+is_whole_number_column <- function(values) {
+  return(is.integer(values) || inherits(values, "integer64"))
+}
+
+#' Give values as numbers where they can be read as numbers
+#'
+#' @param values One column's values, of any type.
 #' @return A numeric vector, NA where a value is no number.
-#' @details A number column is used as it is. Text is read as a number,
-#'   because the pipeline stores a number column as text when one file of
-#'   the family holds text there.
-parquet_values_as_numbers <- function(parquet_values) {
-  if (is.numeric(parquet_values)) {
-    return(as.numeric(parquet_values))
+#' @details A number column is used as it is. Text is read as a number
+#'   only when it is a plain number (`PLAIN_NUMBER_PATTERN`). The pipeline
+#'   stores a number column as text when one file of the family holds text
+#'   there, so text in a parquet file can be a number too.
+values_as_numbers <- function(values) {
+  if (is.numeric(values)) {
+    return(as.numeric(values))
   }
 
-  return(suppressWarnings(as.numeric(as.character(parquet_values))))
+  values_as_text <- as.character(values)
+  numbers <- suppressWarnings(as.numeric(values_as_text))
+  numbers[!grepl(PLAIN_NUMBER_PATTERN, values_as_text)] <- NA_real_
+
+  return(numbers)
+}
+
+#' Write whole numbers as plain digits, so they can be compared exactly
+#'
+#' @param values One column's values, of any type.
+#' @return A character vector: the digits of each value that is a whole
+#'   number, such as "100" for 100, "1e2" and "100.0". NA where a value is
+#'   not a whole number, or is too large to be written exactly.
+#' @details A value gives digits only below `LARGEST_EXACT_WHOLE_NUMBER`,
+#'   because above it a decimal-capable number no longer holds every whole
+#'   number. Without this, 100000000000000 and 100000000000001 would count
+#'   as the same value under `NUMBER_TOLERANCE`. A larger whole number
+#'   equals another only as the same text (`is_same_value()`).
+whole_number_digits <- function(values) {
+  numbers <- values_as_numbers(values)
+  is_exact_whole_number <- !is.na(numbers) &
+    numbers == round(numbers) &
+    abs(numbers) < LARGEST_EXACT_WHOLE_NUMBER
+
+  digits <- rep(NA_character_, length(numbers))
+  digits[is_exact_whole_number] <- sprintf("%.0f", numbers[is_exact_whole_number])
+
+  # A zero with a minus sign is the same number as zero.
+  digits[digits %in% "-0"] <- "0"
+
+  return(digits)
 }
 
 #' Say whether filled parquet values equal the CSV file's values
@@ -362,24 +412,39 @@ parquet_values_as_numbers <- function(parquet_values) {
 #' @param parquet_values The parquet copy's values for the same rows.
 #' @return A logical vector, one entry per value: TRUE where the two hold
 #'   the same value.
-#' @details Two values are the same when they are the same text. They are
-#'   also the same when the CSV text is a plain number
-#'   (`PLAIN_NUMBER_PATTERN`) and the parquet value is that number within
-#'   `NUMBER_TOLERANCE`, so that "1e+05" equals 100000. CSV text with
-#'   leading zeros never equals a number: a parquet file that stores
-#'   "00123" as 123 has lost the zeros.
+#' @details Two values are the same in three cases. First, they are the
+#'   same text. Second, either is a whole number
+#'   (`whole_number_digits()`), and both have the same digits, so that
+#'   "1e+05" equals 100000 and no whole number equals another. Third,
+#'   neither is a whole number, the CSV text is a plain number
+#'   (`PLAIN_NUMBER_PATTERN`), the parquet column can hold a decimal part,
+#'   and the parquet value is that number within `NUMBER_TOLERANCE`. CSV
+#'   text with leading zeros never equals a number: a parquet file that
+#'   stores "00123" as 123 has lost the zeros.
 is_same_value <- function(csv_text, parquet_values) {
   is_same_text <- csv_text == as.character(parquet_values)
 
-  csv_is_plain_number <- grepl(PLAIN_NUMBER_PATTERN, csv_text)
-  csv_numbers <- suppressWarnings(as.numeric(csv_text))
-  parquet_numbers <- parquet_values_as_numbers(parquet_values)
+  # Whole numbers must have the same digits.
+  csv_digits <- whole_number_digits(csv_text)
+  parquet_digits <- whole_number_digits(parquet_values)
+  either_is_whole_number <- !is.na(csv_digits) | !is.na(parquet_digits)
+  is_same_whole_number <- rep(FALSE, length(csv_text))
+  both_are_whole_numbers <- !is.na(csv_digits) & !is.na(parquet_digits)
+  is_same_whole_number[both_are_whole_numbers] <-
+    csv_digits[both_are_whole_numbers] == parquet_digits[both_are_whole_numbers]
 
+  # Numbers with a decimal part may differ in the last binary place.
+  csv_numbers <- values_as_numbers(csv_text)
+  parquet_numbers <- values_as_numbers(parquet_values)
   allowed_difference <- NUMBER_TOLERANCE * abs(parquet_numbers)
   is_close <- abs(csv_numbers - parquet_numbers) <= allowed_difference
-  is_same_number <- csv_is_plain_number & !is.na(is_close) & is_close
+  can_hold_decimal_part <- !is_whole_number_column(parquet_values)
+  is_same_decimal_number <- !either_is_whole_number &
+    can_hold_decimal_part &
+    !is.na(is_close) &
+    is_close
 
-  return(is_same_text | is_same_number)
+  return(is_same_text | is_same_whole_number | is_same_decimal_number)
 }
 
 #' Say whether one parquet column holds what the CSV column holds

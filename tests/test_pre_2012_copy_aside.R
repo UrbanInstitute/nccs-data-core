@@ -282,19 +282,13 @@ check(
 )
 
 check(
-  "the pre-2012 CORE upload stops before sending anything when the copy-aside is not finished",
-  grepl(
-    "have not been copied aside",
-    error_message(run_upload_legacy(enable_upload = TRUE, live_storage = make_folders()$storage))
-  )
-)
-
-check(
-  "the merged panel upload stops before sending anything when the copy-aside is not finished",
-  grepl(
-    "have not been copied aside",
-    error_message(run_upload_merged(enable_upload = TRUE, live_storage = make_folders()$storage))
-  )
+  "the two uploads do not call the copy-aside check (backlog row 9h)",
+  {
+    legacy_upload_code <- paste(deparse(run_upload_legacy), collapse = "\n")
+    merged_upload_code <- paste(deparse(run_upload_merged), collapse = "\n")
+    !grepl("stop_unless_copied_aside", legacy_upload_code, fixed = TRUE) &&
+      !grepl("stop_unless_copied_aside", merged_upload_code, fixed = TRUE)
+  }
 )
 
 check(
@@ -362,18 +356,6 @@ check(
   }
 )
 
-check(
-  "the upload stops, before sending anything, when a copy has been removed",
-  {
-    removed_folders <- make_copied_folders()
-    unlink(file.path(removed_folders$live_root, copy_key(key_2010_csv)))
-    grepl(
-      "does not hold the listed original",
-      error_message(run_upload_legacy(enable_upload = TRUE, live_storage = removed_folders$storage))
-    )
-  }
-)
-
 # ---- A plan belongs to one live folder ----
 
 check(
@@ -421,17 +403,6 @@ check(
 )
 
 check(
-  "the pre-2012 CORE upload needs both copy-aside folders, the merged panel upload the first",
-  identical(
-    PRE_2012_COPY_ASIDE_FOLDERS_NEEDED,
-    list(
-      processed_legacy = c("_superseded-2026-11", "_superseded-2026-12"),
-      processed_merged = "_superseded-2026-11"
-    )
-  )
-)
-
-check(
   "the copy step can write the second folder, and leaves the first folder as it was",
   {
     twice_folders <- make_copied_folders()
@@ -464,15 +435,6 @@ check(
     grepl("have not been copied aside", second_absent_message) &&
       grepl("_superseded-2026-12", second_absent_message, fixed = TRUE)
   }
-)
-
-check(
-  "the pre-2012 CORE upload stops when the second copy-aside folder is absent",
-  grepl(
-    "_superseded-2026-12",
-    error_message(run_upload_legacy(enable_upload = TRUE, live_storage = make_copied_folders()$storage)),
-    fixed = TRUE
-  )
 )
 
 check(

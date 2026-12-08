@@ -70,14 +70,6 @@ PRE_2012_COPY_ASIDE_FOLDER <- "_superseded-2026-11"
 
 PRE_2012_SECOND_COPY_ASIDE_FOLDER <- "_superseded-2026-12"
 
-# The copy-aside folders that must be finished before each live folder's
-# upload. The pre-2012 CORE needs both: the first holds the files from
-# before 2026-11-24, the second the files published on that day.
-PRE_2012_COPY_ASIDE_FOLDERS_NEEDED <- list(
-  processed_legacy = c(PRE_2012_COPY_ASIDE_FOLDER, PRE_2012_SECOND_COPY_ASIDE_FOLDER),
-  processed_merged = PRE_2012_COPY_ASIDE_FOLDER
-)
-
 # What the small file in each copy-aside folder says the folder holds.
 PRE_2012_SECOND_COPY_ASIDE_DESCRIPTION <- paste(
   "The pre-2012 CORE files as published from 2026-11-24 until the second ADR 0057 upload.",
@@ -296,10 +288,12 @@ read_list_of_copies <- function(storage, scratch_root, copy_aside_folder = PRE_2
 #' Stop unless the originals of a live folder have been copied aside
 #'
 #' @details
-#' Called by `run_upload_legacy()` and `run_upload_merged()` in
-#' `R/08_upload.R` before they send anything, so the corrected files can
-#' never replace the originals before the originals are kept (ADR 0057
-#' Decision 5).
+#' Run this by hand before an upload that replaces published files, so
+#' the corrected files can never replace the originals before the
+#' originals are kept (ADR 0057 Decision 5). The uploads in
+#' `R/08_upload.R` called it until the corrected files were published on
+#' 2026-12-07. They do not call it now, because it downloads every copy
+#' (4.9 GB for the pre-2012 CORE, 4.3 GB for the merged panel).
 #'
 #' The check does not trust the list of copies to be there, or to be
 #' right. It reads the list, then downloads every copy and compares its
@@ -311,9 +305,7 @@ read_list_of_copies <- function(storage, scratch_root, copy_aside_folder = PRE_2
 #' @param dry_run TRUE for a trial run of the upload, which sends nothing
 #'   and so needs no copy-aside.
 #' @param scratch_root Local folder for the short-lived downloads.
-#' @param copy_aside_folder The copy-aside folder to check. An upload
-#'   checks every folder that `PRE_2012_COPY_ASIDE_FOLDERS_NEEDED` names
-#'   for its live folder.
+#' @param copy_aside_folder The copy-aside folder to check.
 #' @return TRUE, invisibly. Stops when the copy-aside is not finished or
 #'   not intact.
 stop_unless_copied_aside <- function(storage,

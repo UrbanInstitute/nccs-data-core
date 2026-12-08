@@ -34,7 +34,19 @@
 #                       and core_column_names.parquet.
 #   build record        _build_core_column_names.json in the output folder.
 #                       It lists every file written and read, each with its
-#                       sha256, and says whether every check passed.
+#                       sha256, gives an identifier for everything fetched
+#                       from the web, and says whether every check passed.
+#   published listing   The list S3 gives of the pre-2012 CORE parquet
+#                       files as published: each file's key, size in bytes
+#                       and version tag (the ETag, which changes whenever
+#                       the file's content changes).
+#   key                 A file's path below the pre-2012 CORE folder, for
+#                       example 1989/990combined/core_1989_990combined.parquet.
+#
+# Before any year is worked out, the build compares the local pre-2012
+# CORE files with the published listing. A missing, extra or different
+# file stops the build, because the tax years of every row come from these
+# files and one absent file would quietly shorten them.
 #
 # What this file does not do: it does not check values against the NCCS
 # files (check 4 of the amendment; that check reads every NCCS file and is
@@ -62,6 +74,14 @@ PRE_2012_NAME_FILES <- c(
 PRE_2012_FORM_FOLDERS <- c(legacy_pz = "990combined", legacy_pf = "990pf")
 
 PUBLISHED_F9_NAME_TABLE_URL <- "https://nccsdata.s3.us-east-1.amazonaws.com/harmonized/core/dd/HARMONIZED-COLUMN-MAP.csv"
+
+BUCKET_URL <- "https://nccsdata.s3.us-east-1.amazonaws.com/"
+
+PUBLISHED_PRE_2012_CORE_PREFIX <- "processed_legacy/core/"
+
+# A pre-2012 CORE parquet file's key: tax year, form folder, file name.
+# Folders of earlier versions (_superseded-...) do not match.
+PRE_2012_FILE_KEY_PATTERN <- "^(\\d{4})/(990combined|990pf)/core_\\1_\\2\\.parquet$"
 
 CURRENT_CORE_URL_TEMPLATE <- "https://nccsdata.s3.us-east-1.amazonaws.com/processed/core/%d/%s/core_%d_%s.csv"
 
@@ -168,23 +188,195 @@ read_name_file <- function(path) {
   return(name_file)
 }
 
+#' List the local pre-2012 CORE parquet files
+#'
+#' @param pre_2012_core_root The local folder of the pre-2012 CORE.
+#' @return A tibble with one row per file: `key`, `bytes`, `tax_year` and
+#'   `source_form`. Files in folders of earlier versions are left out.
+list_local_pre_2012_files <- function(pre_2012_core_root) {
+  all_keys <- list.files(pre_2012_core_root, recursive = TRUE)
+
+  keys <- sort(stringr::str_subset(all_keys, PRE_2012_FILE_KEY_PATTERN))
+
+  key_parts <- stringr::str_match(keys, PRE_2012_FILE_KEY_PATTERN)
+
+  form_of_folder <- rlang::set_names(names(PRE_2012_FORM_FOLDERS), PRE_2012_FORM_FOLDERS)
+
+  local_files <- tibble::tibble(
+    key = keys,
+    bytes = as.numeric(file.size(file.path(pre_2012_core_root, keys))),
+    tax_year = as.integer(key_parts[, 2]),
+    source_form = unname(form_of_folder[key_parts[, 3]])
+  )
+
+  return(local_files)
+}
+
+#' Read one page of a bucket listing into its files and the mark of the next page
+#'
+#' @details
+#' S3 answers a listing request with XML, at most 1,000 files to a page.
+#' The two things needed are read with patterns, so no XML package is
+#' loaded.
+#'
+#' @param listing_xml The XML text of one page.
+#' @return A list: `files`, a tibble with `full_key`, `bytes` and `etag`,
+#'   and `next_page_mark`, NA on the last page.
+parse_bucket_listing_page <- function(listing_xml) {
+  file_parts <- stringr::str_match_all(
+    listing_xml,
+    "<Key>([^<]+)</Key>.*?<ETag>&quot;([^&]+)&quot;</ETag>.*?<Size>(\\d+)</Size>"
+  )[[1]]
+
+  files <- tibble::tibble(
+    full_key = file_parts[, 2],
+    bytes = as.numeric(file_parts[, 4]),
+    etag = file_parts[, 3]
+  )
+
+  next_page_mark <- stringr::str_match(
+    listing_xml,
+    "<NextContinuationToken>([^<]+)</NextContinuationToken>"
+  )[, 2]
+
+  return(list(files = files, next_page_mark = next_page_mark))
+}
+
+#' Fetch one page of the public listing of the bucket
+#'
+#' @param prefix The folder to list.
+#' @param page_mark The mark S3 gave for this page, NA for the first page.
+#' @return The XML text of the page. Stops when the request fails.
+fetch_bucket_listing_page <- function(prefix, page_mark) {
+  query <- c("list-type=2", paste0("prefix=", prefix))
+
+  if (!is.na(page_mark)) {
+    query <- c(query, paste0("continuation-token=", page_mark))
+  }
+
+  # --get with --data-urlencode lets curl escape the page mark, which
+  # holds characters that are not allowed in an address as they are.
+  query_arguments <- as.vector(rbind("--data-urlencode", shQuote(query)))
+
+  listing_lines <- suppressWarnings(system2(
+    "curl",
+    c("--silent", "--fail", "--max-time", "60", "--get", query_arguments, shQuote(BUCKET_URL)),
+    stdout = TRUE
+  ))
+
+  request_failed <- length(listing_lines) == 0 || !is.null(attr(listing_lines, "status"))
+
+  if (request_failed) {
+    stop("Could not read the listing of ", prefix, " from ", BUCKET_URL, call. = FALSE)
+  }
+
+  return(paste(listing_lines, collapse = ""))
+}
+
+#' Fetch every page of the public listing of one folder
+#'
+#' @param prefix The folder to list.
+#' @param page_mark The mark of the page to start from, NA for the first.
+#' @return A tibble with `full_key`, `bytes` and `etag`, one row per file.
+fetch_bucket_listing <- function(prefix, page_mark = NA_character_) {
+  page <- parse_bucket_listing_page(fetch_bucket_listing_page(prefix, page_mark))
+
+  if (is.na(page$next_page_mark)) {
+    return(page$files)
+  }
+
+  later_files <- fetch_bucket_listing(prefix, page$next_page_mark)
+
+  return(dplyr::bind_rows(page$files, later_files))
+}
+
+#' Keep the pre-2012 CORE parquet files of a bucket listing
+#'
+#' @param listed_files A listing, as `fetch_bucket_listing()` returns it.
+#' @param prefix The folder that was listed.
+#' @return The published listing: a tibble with `key`, `bytes` and `etag`.
+published_pre_2012_files_from_listing <- function(listed_files, prefix = PUBLISHED_PRE_2012_CORE_PREFIX) {
+  published_files <- listed_files |>
+    dplyr::mutate(key = stringr::str_remove(full_key, stringr::fixed(prefix))) |>
+    dplyr::filter(stringr::str_detect(key, PRE_2012_FILE_KEY_PATTERN)) |>
+    dplyr::select(key, bytes, etag) |>
+    dplyr::arrange(key)
+
+  return(published_files)
+}
+
+#' Input check: the local pre-2012 CORE files are the published ones
+#'
+#' @details
+#' The tax years of every row come from these files. A file that is
+#' missing locally would shorten the years without any other check
+#' noticing, so every difference is a failure: a published file that is
+#' not local, a local file that is not published, and a file whose size
+#' differs.
+#'
+#' @param local_files The local files, from `list_local_pre_2012_files()`.
+#' @param published_files The published listing.
+#' @return Failure messages, one per file that differs. No messages when
+#'   the two lists hold the same files with the same sizes.
+check_local_files_match_published <- function(local_files, published_files) {
+  keys_only_published <- setdiff(published_files$key, local_files$key)
+
+  keys_only_local <- setdiff(local_files$key, published_files$key)
+
+  files_in_both <- dplyr::inner_join(
+    local_files,
+    published_files,
+    by = "key",
+    suffix = c("_local", "_published")
+  )
+
+  files_of_other_size <- dplyr::filter(files_in_both, bytes_local != bytes_published)
+
+  failures <- c(
+    sprintf("Input check: the published file %s is not in the local folder.", keys_only_published),
+    sprintf("Input check: the local file %s is not published.", keys_only_local),
+    sprintf(
+      "Input check: %s is %.0f bytes locally and %.0f bytes as published.",
+      files_of_other_size$key, files_of_other_size$bytes_local, files_of_other_size$bytes_published
+    )
+  )
+
+  if (nrow(published_files) == 0) {
+    failures <- c(failures, "Input check: the published listing holds no pre-2012 CORE file.")
+  }
+
+  return(failures)
+}
+
+#' Stop the build when the local pre-2012 CORE files are not the published ones
+#'
+#' @param local_files The local files, from `list_local_pre_2012_files()`.
+#' @param published_files The published listing.
+#' @return Nothing. Stops with every failure message when the lists differ.
+stop_unless_local_files_match_published <- function(local_files, published_files) {
+  failures <- check_local_files_match_published(local_files, published_files)
+
+  if (length(failures) > 0) {
+    stop(
+      "The local pre-2012 CORE is not the published one. Nothing was written.\n",
+      paste(failures, collapse = "\n"),
+      call. = FALSE
+    )
+  }
+
+  return(invisible(NULL))
+}
+
 #' Count the rows of one pre-2012 CORE file by source file year
 #'
+#' @param key The file's key.
 #' @param tax_year The tax year of the file, which is its folder's name.
 #' @param source_form "legacy_pz" or "legacy_pf".
 #' @param pre_2012_core_root The local folder of the pre-2012 CORE.
 #' @return A tibble with `source_form`, `source_file_year`, `tax_year` and
-#'   `row_count`. No rows when the file does not exist.
-count_rows_of_one_pre_2012_file <- function(tax_year, source_form, pre_2012_core_root) {
-  form_folder <- PRE_2012_FORM_FOLDERS[[source_form]]
-
-  file_name <- sprintf("core_%d_%s.parquet", tax_year, form_folder)
-
-  path <- file.path(pre_2012_core_root, tax_year, form_folder, file_name)
-
-  if (!file.exists(path)) {
-    return(tibble::tibble())
-  }
+#'   `row_count`.
+count_rows_of_one_pre_2012_file <- function(key, tax_year, source_form, pre_2012_core_root) {
+  path <- file.path(pre_2012_core_root, key)
 
   row_counts <- arrow::read_parquet(path, col_select = "source_file_year") |>
     dplyr::count(source_file_year, name = "row_count") |>
@@ -202,18 +394,15 @@ count_rows_of_one_pre_2012_file <- function(tax_year, source_form, pre_2012_core
 #' @details
 #' This is what links the two kinds of year. A row of the pre-2012 CORE
 #' sits in the folder of its tax year and carries the source file year of
-#' the NCCS file it came from.
+#' the NCCS file it came from. Every file in `local_files` is read; none
+#' is skipped.
 #'
+#' @param local_files The local files, from `list_local_pre_2012_files()`.
 #' @param pre_2012_core_root The local folder of the pre-2012 CORE.
 #' @return A tibble with `source_form`, `source_file_year`, `tax_year` and
 #'   `row_count`.
-count_pre_2012_rows_by_year <- function(pre_2012_core_root) {
-  tax_year_folders <- list.files(pre_2012_core_root, pattern = "^\\d{4}$")
-
-  files_to_count <- tidyr::expand_grid(
-    tax_year = as.integer(tax_year_folders),
-    source_form = names(PRE_2012_FORM_FOLDERS)
-  )
+count_pre_2012_rows_by_year <- function(local_files, pre_2012_core_root) {
+  files_to_count <- dplyr::select(local_files, key, tax_year, source_form)
 
   row_counts <- purrr::pmap(
     files_to_count,
@@ -591,11 +780,137 @@ read_core_headers <- function(pre_2012_core_root) {
     pre_2012_core_root = pre_2012_core_root
   )
 
-  current_forms <- rlang::set_names(c("990", "990ez"))
-
-  current_headers <- purrr::map(purrr::map_chr(current_forms, current_core_url), read_header_from_url)
+  current_headers <- purrr::map(current_core_urls(), read_header_from_url)
 
   return(c(pre_2012_headers, current_headers))
+}
+
+#' Give the addresses of the two current CORE files whose headers check 1 reads
+#'
+#' @return The two addresses, named by source form.
+current_core_urls <- function() {
+  current_forms <- rlang::set_names(c("990", "990ez"))
+
+  return(purrr::map_chr(current_forms, current_core_url))
+}
+
+# ---- Identifying what was fetched from the web ----
+
+#' Read one field of the answer to a request for a file's details
+#'
+#' @param detail_lines The lines of the answer.
+#' @param field The field's name, for example "ETag".
+#' @return The field's value without quotation marks, or NA when absent.
+read_detail_field <- function(detail_lines, field) {
+  pattern <- stringr::regex(paste0("^", field, ":\\s*(.*?)\\s*$"), ignore_case = TRUE)
+
+  matched_values <- stats::na.omit(stringr::str_match(detail_lines, pattern)[, 2])
+
+  if (length(matched_values) == 0) {
+    return(NA_character_)
+  }
+
+  return(stringr::str_remove_all(matched_values[[1]], "\""))
+}
+
+#' Identify the version of a file on the web
+#'
+#' @details
+#' Asks for the file's details only, not its content. The version tag
+#' (ETag) changes whenever the content changes, so with the address it
+#' says which version of the file a build read.
+#'
+#' @param url The file's address.
+#' @return A list with `url`, `etag` and `last_modified`.
+identify_file_at_url <- function(url) {
+  detail_lines <- suppressWarnings(system2(
+    "curl",
+    c("--silent", "--head", "--max-time", "60", shQuote(url)),
+    stdout = TRUE
+  ))
+
+  identifier <- list(
+    url = url,
+    etag = read_detail_field(detail_lines, "ETag"),
+    last_modified = read_detail_field(detail_lines, "Last-Modified")
+  )
+
+  return(identifier)
+}
+
+#' Identify a CORE file whose header was read from the web
+#'
+#' @param url The file's address.
+#' @param column_names The column names that were read.
+#' @return The file's identifier, with `read` saying only the header was
+#'   read and `sha256_of_header`, the sha256 of the names joined by commas.
+identify_header_read_from_url <- function(url, column_names) {
+  header_text <- paste(column_names, collapse = ",")
+
+  identifier <- c(
+    identify_file_at_url(url),
+    list(
+      read = "header only",
+      sha256_of_header = digest::digest(header_text, algo = "sha256", serialize = FALSE)
+    )
+  )
+
+  return(identifier)
+}
+
+#' Download a file from the web and identify it
+#'
+#' @param url The file's address.
+#' @param local_path Where to put the download.
+#' @return The file's identifier, with `read` saying the whole file was
+#'   read, and its `bytes` and `sha256`. Stops when the download fails.
+download_and_identify <- function(url, local_path) {
+  exit_status <- system2(
+    "curl",
+    c("--silent", "--fail", "--max-time", "120", "--output", shQuote(local_path), shQuote(url))
+  )
+
+  if (exit_status != 0) {
+    stop("Could not download ", url, call. = FALSE)
+  }
+
+  identifier <- c(
+    identify_file_at_url(url),
+    list(
+      read = "whole file",
+      bytes = as.numeric(file.size(local_path)),
+      sha256 = sha256_of_file(local_path)
+    )
+  )
+
+  return(identifier)
+}
+
+#' Describe the pre-2012 CORE files a build read, for the build record
+#'
+#' @param local_files The local files, from `list_local_pre_2012_files()`.
+#' @param published_files The published listing.
+#' @param pre_2012_core_root The local folder of the pre-2012 CORE.
+#' @return A list with one entry per file: `key`, `bytes`, `sha256` of the
+#'   local file and `published_etag`, the version tag of the published
+#'   file it was compared with.
+describe_pre_2012_files_read <- function(local_files, published_files, pre_2012_core_root) {
+  described_files <- purrr::map(local_files$key, describe_file_for_record, replacement_root = pre_2012_core_root)
+
+  published_etags <- published_files$etag[match(local_files$key, published_files$key)]
+
+  files_with_etags <- purrr::map2(described_files, published_etags, add_published_etag)
+
+  return(files_with_etags)
+}
+
+#' Add the published version tag to one described file
+#'
+#' @param described_file One entry from `describe_file_for_record()`.
+#' @param published_etag The version tag of the published file.
+#' @return The entry with `published_etag` added.
+add_published_etag <- function(described_file, published_etag) {
+  return(c(described_file, list(published_etag = published_etag)))
 }
 
 # ---- Writing ----
@@ -605,9 +920,18 @@ read_core_headers <- function(pre_2012_core_root) {
 #' @param name_table The name table.
 #' @param failures Every failure message from the checks.
 #' @param output_folder Where to write.
-#' @param input_paths The files the table was made from.
+#' @param input_paths The name files the table was made from.
+#' @param pre_2012_core_files The pre-2012 CORE files read, from
+#'   `describe_pre_2012_files_read()`.
+#' @param downloaded_inputs The identifiers of what was fetched from the
+#'   web for the checks.
 #' @return The build record, as a list. Also written to the output folder.
-write_core_column_names <- function(name_table, failures, output_folder, input_paths) {
+write_core_column_names <- function(name_table,
+                                    failures,
+                                    output_folder,
+                                    input_paths,
+                                    pre_2012_core_files,
+                                    downloaded_inputs) {
   dir.create(output_folder, recursive = TRUE, showWarnings = FALSE)
 
   readr::write_csv(name_table, file.path(output_folder, "core_column_names.csv"), na = "")
@@ -629,6 +953,8 @@ write_core_column_names <- function(name_table, failures, output_folder, input_p
     rows_by_old_format = as.list(table(name_table$old_format)),
     files = purrr::map(written_keys, describe_file_for_record, replacement_root = output_folder),
     inputs = purrr::map(input_paths, describe_file_for_record, replacement_root = "."),
+    pre_2012_core_files = pre_2012_core_files,
+    downloaded_inputs = downloaded_inputs,
     checks_run = c(1L, 2L, 3L, 5L),
     failures = as.list(failures),
     passed = length(failures) == 0
@@ -649,21 +975,52 @@ write_core_column_names <- function(name_table, failures, output_folder, input_p
 #' @param output_folder Where to write.
 #' @return The build record.
 run_core_column_names <- function(pre_2012_core_root, output_folder) {
-  input_paths <- c(NAME_TABLE_SOURCE_PATH, unname(PRE_2012_NAME_FILES))
+  # The local pre-2012 CORE must be the published one before it is read.
+  local_files <- list_local_pre_2012_files(pre_2012_core_root)
 
+  published_files <- published_pre_2012_files_from_listing(
+    fetch_bucket_listing(PUBLISHED_PRE_2012_CORE_PREFIX)
+  )
+
+  stop_unless_local_files_match_published(local_files, published_files)
+
+  # Build the table.
   name_table <- build_core_column_names(
     f9_name_file = read_name_file(NAME_TABLE_SOURCE_PATH),
     pre_2012_name_files = purrr::map(as.list(PRE_2012_NAME_FILES), read_name_file),
-    rows_by_year = count_pre_2012_rows_by_year(pre_2012_core_root)
+    rows_by_year = count_pre_2012_rows_by_year(local_files, pre_2012_core_root)
   )
 
+  # Fetch what the checks compare with, and keep an identifier for each.
+  published_f9_path <- tempfile("published_f9_names_", fileext = ".csv")
+
+  published_f9_identifier <- download_and_identify(PUBLISHED_F9_NAME_TABLE_URL, published_f9_path)
+
+  core_headers <- read_core_headers(pre_2012_core_root)
+
+  header_urls <- current_core_urls()
+
+  header_identifiers <- purrr::map2(
+    unname(header_urls),
+    core_headers[names(header_urls)],
+    identify_header_read_from_url
+  )
+
+  # Check and write.
   failures <- check_core_column_names(
     name_table,
-    core_headers = read_core_headers(pre_2012_core_root),
-    published_f9_table = read_name_file(PUBLISHED_F9_NAME_TABLE_URL)
+    core_headers = core_headers,
+    published_f9_table = read_name_file(published_f9_path)
   )
 
-  build_record <- write_core_column_names(name_table, failures, output_folder, input_paths)
+  build_record <- write_core_column_names(
+    name_table,
+    failures,
+    output_folder,
+    input_paths = c(NAME_TABLE_SOURCE_PATH, unname(PRE_2012_NAME_FILES)),
+    pre_2012_core_files = describe_pre_2012_files_read(local_files, published_files, pre_2012_core_root),
+    downloaded_inputs = c(list(published_f9_identifier), unname(header_identifiers))
+  )
 
   return(build_record)
 }

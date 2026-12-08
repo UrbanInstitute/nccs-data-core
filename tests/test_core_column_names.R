@@ -286,7 +286,133 @@ write_small_core_file(1988L, "990combined", c(1989L, 1989L))
 write_small_core_file(1989L, "990combined", c(1989L, 1990L, 1990L))
 write_small_core_file(1988L, "990pf", 1989L)
 
-counted_rows <- count_pre_2012_rows_by_year(pre_2012_root)
+# A folder of an earlier version, which the build must leave alone.
+dir.create(file.path(pre_2012_root, "_superseded-2026-11", "1988", "990pf"), recursive = TRUE)
+
+invisible(file.copy(
+  file.path(pre_2012_root, "1988", "990pf", "core_1988_990pf.parquet"),
+  file.path(pre_2012_root, "_superseded-2026-11", "1988", "990pf", "core_1988_990pf.parquet")
+))
+
+local_files <- list_local_pre_2012_files(pre_2012_root)
+
+check(
+  "the local files are listed with key, size, tax year and source form, without earlier versions",
+  identical(
+    local_files$key,
+    c(
+      "1988/990combined/core_1988_990combined.parquet",
+      "1988/990pf/core_1988_990pf.parquet",
+      "1989/990combined/core_1989_990combined.parquet"
+    )
+  ) &&
+    identical(local_files$tax_year, c(1988L, 1988L, 1989L)) &&
+    identical(local_files$source_form, c("legacy_pz", "legacy_pf", "legacy_pz")) &&
+    all(local_files$bytes > 0)
+)
+
+counted_rows <- count_pre_2012_rows_by_year(local_files, pre_2012_root)
+
+# ---- The local files must be the published ones ----
+
+listing_page_xml <- paste0(
+  "<ListBucketResult><NextContinuationToken>mark+1/2=</NextContinuationToken>",
+  "<Contents><Key>processed_legacy/core/1988/990pf/core_1988_990pf.csv</Key>",
+  "<ETag>&quot;aaa-2&quot;</ETag><ChecksumType>FULL_OBJECT</ChecksumType><Size>11</Size></Contents>",
+  "<Contents><Key>processed_legacy/core/1988/990pf/core_1988_990pf.parquet</Key>",
+  "<ETag>&quot;bbb&quot;</ETag><Size>22</Size></Contents>",
+  "<Contents><Key>processed_legacy/core/_superseded-2026-11/1988/990pf/core_1988_990pf.parquet</Key>",
+  "<ETag>&quot;ccc&quot;</ETag><Size>33</Size></Contents></ListBucketResult>"
+)
+
+parsed_page <- parse_bucket_listing_page(listing_page_xml)
+
+check(
+  "a page of the bucket listing gives each file's key, size and version tag",
+  identical(parsed_page$files$bytes, c(11, 22, 33)) &&
+    identical(parsed_page$files$etag, c("aaa-2", "bbb", "ccc")) &&
+    parsed_page$files$full_key[[2]] == "processed_legacy/core/1988/990pf/core_1988_990pf.parquet"
+)
+
+check("a page gives the mark of the next page", parsed_page$next_page_mark == "mark+1/2=")
+
+check(
+  "the last page has no mark",
+  is.na(parse_bucket_listing_page("<ListBucketResult></ListBucketResult>")$next_page_mark)
+)
+
+check(
+  "the published listing keeps parquet files of the pre-2012 CORE only, not CSV files or earlier versions",
+  {
+    published_from_page <- published_pre_2012_files_from_listing(parsed_page$files)
+    identical(published_from_page$key, "1988/990pf/core_1988_990pf.parquet") &&
+      published_from_page$etag == "bbb"
+  }
+)
+
+published_like_local <- dplyr::mutate(dplyr::select(local_files, key, bytes), etag = c("e1", "e2", "e3"))
+
+check(
+  "local files that equal the published listing pass the input check",
+  length(check_local_files_match_published(local_files, published_like_local)) == 0
+)
+
+check(
+  "a published file that is missing locally fails the input check and is named",
+  {
+    failures <- check_local_files_match_published(local_files[-1, ], published_like_local)
+    length(failures) == 1 && grepl("1988/990combined/core_1988_990combined.parquet is not in the local folder", failures)
+  }
+)
+
+check(
+  "a local file that is not published fails the input check",
+  {
+    failures <- check_local_files_match_published(local_files, published_like_local[-3, ])
+    length(failures) == 1 && grepl("core_1989_990combined.parquet is not published", failures)
+  }
+)
+
+check(
+  "a file whose size differs from the published one fails the input check",
+  {
+    published_of_other_size <- published_like_local
+    published_of_other_size$bytes[[2]] <- published_of_other_size$bytes[[2]] + 1
+    failures <- check_local_files_match_published(local_files, published_of_other_size)
+    length(failures) == 1 && grepl("1988/990pf/core_1988_990pf.parquet is", failures)
+  }
+)
+
+check(
+  "an empty published listing fails the input check",
+  length(check_local_files_match_published(local_files[0, ], published_like_local[0, ])) == 1
+)
+
+check(
+  "the build stops, and writes nothing, when a published file is missing locally",
+  {
+    message_text <- tryCatch(
+      stop_unless_local_files_match_published(local_files[-1, ], published_like_local),
+      error = conditionMessage
+    )
+    grepl("Nothing was written", message_text) && grepl("core_1988_990combined.parquet", message_text)
+  }
+)
+
+check(
+  "the build goes on when the local files are the published ones",
+  is.null(stop_unless_local_files_match_published(local_files, published_like_local))
+)
+
+described_core_files <- describe_pre_2012_files_read(local_files, published_like_local, pre_2012_root)
+
+check(
+  "every pre-2012 CORE file read is described with its sha256 and the published version tag",
+  length(described_core_files) == 3 &&
+    described_core_files[[2]]$key == "1988/990pf/core_1988_990pf.parquet" &&
+    nchar(described_core_files[[2]]$sha256) == 64 &&
+    described_core_files[[2]]$published_etag == "e2"
+)
 
 check(
   "rows are counted by source form, source file year and tax year",
@@ -328,7 +454,57 @@ check(
 
 output_folder <- tempfile("core_column_names_")
 
-passing_record <- write_core_column_names(small_name_table, character(0), output_folder, NAME_TABLE_SOURCE_PATH)
+downloaded_csv_path <- tempfile("downloaded_", fileext = ".csv")
+
+downloaded_identifier <- download_and_identify(paste0("file://", small_csv_path), downloaded_csv_path)
+
+check(
+  "a downloaded file is identified by its address, its size and its sha256",
+  downloaded_identifier$url == paste0("file://", small_csv_path) &&
+    downloaded_identifier$read == "whole file" &&
+    downloaded_identifier$bytes == file.size(small_csv_path) &&
+    downloaded_identifier$sha256 == sha256_of_file(small_csv_path)
+)
+
+check(
+  "a download that fails stops the build",
+  grepl(
+    "Could not download",
+    tryCatch(download_and_identify(paste0("file://", tempfile("absent_")), tempfile()), error = conditionMessage)
+  )
+)
+
+header_identifier <- identify_header_read_from_url(paste0("file://", small_csv_path), c("ein", "total_revenue"))
+
+check(
+  "a header read from the web is identified by its address and the sha256 of the names",
+  header_identifier$read == "header only" &&
+    header_identifier$sha256_of_header == digest::digest("ein,total_revenue", algo = "sha256", serialize = FALSE) &&
+    !is.na(header_identifier$last_modified)
+)
+
+check(
+  "the version tag and the date are read from a file's details, whatever the case of the field name",
+  read_detail_field(c("HTTP/1.1 200 OK", "etag: \"abc-5\"", "Last-Modified: Wed, 20 May 2026 15:31:29 GMT"), "ETag") == "abc-5" &&
+    read_detail_field(c("ETag: \"abc-5\"", "Last-Modified: Wed, 20 May 2026 15:31:29 GMT"), "Last-Modified") ==
+      "Wed, 20 May 2026 15:31:29 GMT" &&
+    is.na(read_detail_field("HTTP/1.1 200 OK", "ETag"))
+)
+
+write_small_record <- function(failures) {
+  build_record <- write_core_column_names(
+    small_name_table,
+    failures,
+    output_folder,
+    input_paths = NAME_TABLE_SOURCE_PATH,
+    pre_2012_core_files = described_core_files,
+    downloaded_inputs = list(downloaded_identifier, header_identifier)
+  )
+
+  return(build_record)
+}
+
+passing_record <- write_small_record(character(0))
 
 check(
   "the table is written as CSV and parquet with the same rows, plus a dictionary",
@@ -350,8 +526,21 @@ check(
 )
 
 check(
+  "the build record lists every pre-2012 CORE file read and identifies what was downloaded",
+  {
+    record_on_disk <- jsonlite::read_json(file.path(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD))
+    length(record_on_disk$pre_2012_core_files) == 3 &&
+      nchar(record_on_disk$pre_2012_core_files[[1]]$sha256) == 64 &&
+      record_on_disk$pre_2012_core_files[[1]]$published_etag == "e1" &&
+      length(record_on_disk$downloaded_inputs) == 2 &&
+      record_on_disk$downloaded_inputs[[1]]$sha256 == sha256_of_file(small_csv_path) &&
+      record_on_disk$downloaded_inputs[[2]]$read == "header only"
+  }
+)
+
+check(
   "the build record says the checks failed when a failure is passed in",
-  isFALSE(write_core_column_names(small_name_table, "Check 2: repeated.", output_folder, NAME_TABLE_SOURCE_PATH)$passed)
+  isFALSE(write_small_record("Check 2: repeated.")$passed)
 )
 
 # ---- The three real name files ----

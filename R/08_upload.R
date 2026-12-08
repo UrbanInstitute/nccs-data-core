@@ -265,12 +265,17 @@ run_upload <- function(dry_run       = FALSE,
 #'
 #' Mirror of run_upload_merged().
 #'
-#' Stops before sending anything unless the published files have been copied
-#' aside (ADR 0057 Decision 5; see `stop_unless_copied_aside()`), and when
-#' the files to send would blank values that are published now (see
-#' `stop_if_filled_values_lost()` in `R/14_filled_values_check.R`).
-#' `live_storage` is the folder both checks read, and `processed_root` the
-#' local folder to send; the tests pass local ones.
+#' Stops before sending anything when the files to send would blank values
+#' that are published now (see `stop_if_filled_values_lost()` in
+#' `R/14_filled_values_check.R`). `live_storage` is the folder that check
+#' reads, and `processed_root` the local folder to send; the tests pass
+#' local ones.
+#'
+#' The upload does not check the folders of earlier files
+#' (`_superseded-2026-11/`, `_superseded-2026-12/`). That check belonged to
+#' the one-time correction published on 2026-12-07 (ADR 0057 Decision 5).
+#' To run it by hand, call `stop_unless_copied_aside()` in
+#' `R/13_pre_2012_copy_aside.R`.
 run_upload_legacy <- function(dry_run       = FALSE,
                               run_timestamp = format(Sys.time(), "%Y%m%dT%H%M%SZ", tz = "UTC"),
                               enable_upload = CONFIG$ENABLE_S3_UPLOAD,
@@ -292,16 +297,6 @@ run_upload_legacy <- function(dry_run       = FALSE,
     log4r::info(logger, "skip: ENABLE_UPLOAD_PROCESSED=FALSE (applies to legacy tier as well)")
     return(invisible(NULL))
   }
-
-  # Both copy-aside folders: the files from before 2026-11-24, and the
-  # files published on that day (ADR 0057, amended 2026-12-03).
-  purrr::walk(
-    PRE_2012_COPY_ASIDE_FOLDERS_NEEDED[["processed_legacy"]],
-    stop_unless_copied_aside,
-    storage = live_storage,
-    dry_run = dry_run,
-    scratch_root = tempfile("copy_aside_check_")
-  )
 
   # Operating rule: a republish may not blank values that are published
   # now. Runs in a trial run too, and writes nothing to S3.
@@ -335,9 +330,13 @@ run_upload_legacy <- function(dry_run       = FALSE,
 #' Mirror of run_upload() but scoped to the merged tier only; nothing here
 #' touches data/raw/, data/intermediate/, or data/processed/.
 #'
-#' Stops before sending anything unless the published files have been copied
-#' aside (ADR 0057 Decision 5; see `stop_unless_copied_aside()`).
-#' `live_storage` is the folder that check reads; the tests pass a local one.
+#' Stops before sending anything when the files to send would blank values
+#' that are published now (see `stop_if_filled_values_lost()` in
+#' `R/14_filled_values_check.R`). `live_storage` is the folder that check
+#' reads; the tests pass a local one.
+#'
+#' The upload does not check the folder of earlier files
+#' (`_superseded-2026-11/`); see `run_upload_legacy()`.
 run_upload_merged <- function(dry_run       = FALSE,
                               run_timestamp = format(Sys.time(), "%Y%m%dT%H%M%SZ", tz = "UTC"),
                               enable_upload = CONFIG$ENABLE_S3_UPLOAD,
@@ -359,8 +358,6 @@ run_upload_merged <- function(dry_run       = FALSE,
     log4r::info(logger, "skip: ENABLE_UPLOAD_PROCESSED=FALSE (applies to merged tier as well)")
     return(invisible(NULL))
   }
-
-  stop_unless_copied_aside(live_storage, dry_run = dry_run)
 
   # Operating rule: a republish may not blank values that are published
   # now. Runs in a trial run too, and writes nothing to S3.

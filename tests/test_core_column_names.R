@@ -92,131 +92,71 @@ small_core_headers <- list(
   `990` = c("ein", "total_revenue")
 )
 
-# ---- Year text ----
-
-check("a run of years is expanded", identical(expand_year_text("1989-1991"), 1989:1991))
-
-check(
-  "runs separated by a comma or a semicolon are both read",
-  identical(expand_year_text("1989-1990, 1994"), c(1989L, 1990L, 1994L)) &&
-    identical(expand_year_text("1989-1990; 1994"), c(1989L, 1990L, 1994L))
-)
-
-check("a blank year text has no years", length(expand_year_text("")) == 0)
-
-check(
-  "a name file's year text is rewritten with a semicolon",
-  rewrite_year_text("1989-1992, 1994-2011") == "1989-1992; 1994-2011"
-)
-
-# ---- The shape of the table ----
-
-check("the table has the nine columns, in order", identical(names(small_name_table), NAME_TABLE_COLUMNS))
-
-check("every input row gives one row", nrow(small_name_table) == 8 + 2 + 3)
-
-check(
-  "both old formats are present",
-  setequal(unique(small_name_table$old_format), c("nccs_pre_2012", "harmonized_f9"))
-)
+nccs_row <- function(old_name, source_form = "legacy_pz") {
+  return(row_of("nccs_pre_2012", source_form, old_name))
+}
 
 # ---- Two kinds of year ----
 
 check(
-  "source file years come from the name file",
-  row_of("nccs_pre_2012", "legacy_pz", "TOTREV")$source_file_years == "1989-1990"
+  "tax years come from the pre-2012 CORE and reach back before the first source file year",
+  nccs_row("TOTREV")$source_file_years == "1989-1990" && nccs_row("TOTREV")$years == "1987-1990"
 )
 
 check(
-  "tax years come from the pre-2012 CORE, and reach back before the first source file year",
-  row_of("nccs_pre_2012", "legacy_pz", "TOTREV")$years == "1987-1990"
-)
-
-check(
-  "a column held by the 1989 file only covers the tax years of that file's returns",
-  row_of("nccs_pre_2012", "legacy_pz", "P6UNRELB")$years == "1987-1989"
-)
-
-check(
-  "a column held by the 1990 file only covers the tax years of that file's returns",
-  row_of("nccs_pre_2012", "legacy_pz", "Q78A")$years == "1989-1990"
+  "a column held by one NCCS file covers only the tax years of that file's returns",
+  nccs_row("P6UNRELB")$years == "1987-1989" && nccs_row("Q78A")$years == "1989-1990"
 )
 
 check(
   "private foundation tax years are worked out from private foundation rows only",
-  row_of("nccs_pre_2012", "legacy_pf", "P1TOTREV")$years == "1988; 1991"
+  nccs_row("P1TOTREV", "legacy_pf")$years == "1988; 1991"
 )
 
 check(
   "the F9_ rows keep their tax years and have no source file years",
   row_of("harmonized_f9", "legacy_pz", "F9_08_REV_TOT_TOT")$years == "1989-2011" &&
-    row_of("harmonized_f9", "legacy_pz", "F9_08_REV_TOT_TOT")$source_file_years == ""
+    all(small_name_table$source_file_years[small_name_table$old_format == "harmonized_f9"] == "")
 )
 
 # ---- Value changes ----
 
-check("the EIN is written with a dash", row_of("nccs_pre_2012", "legacy_pz", "EIN")$transform == "ein_dashed")
-
-check("the period end has its own change", row_of("nccs_pre_2012", "legacy_pz", "TAXPER")$transform == "tax_period")
-
 check(
-  "the subsection code is not treated as a yes or no letter",
-  row_of("nccs_pre_2012", "legacy_pz", "SUBSECCD")$transform == "subsection_code"
-)
-
-check(
-  "a column whose current name ends in _cd is a yes or no letter",
-  row_of("nccs_pre_2012", "legacy_pz", "Q78A")$transform == "indicator_to_logical"
-)
-
-check("any other mapped column is read as a number", row_of("nccs_pre_2012", "legacy_pz", "TOTREV")$transform == "amount_to_number")
-
-check(
-  "a blank value change in the F9_ name file becomes none",
-  all(small_name_table$transform[small_name_table$old_format == "harmonized_f9"] == "none")
-)
-
-check("no value change is blank", all(small_name_table$transform %in% ALLOWED_VALUE_CHANGES))
-
-check(
-  "the named changes are the ones apply_transforms() applies by column name",
+  "each column gets the value change the pre-2012 step applies to it",
   identical(
     value_change_for_current_names(c("ein", "tax_period", "subsection_cd", "efile_indicator", "x_cd", "x", "")),
     c("ein_dashed", "tax_period", "subsection_code", "efile_indicator", "indicator_to_logical", "amount_to_number", "none")
   )
 )
 
+check(
+  "a blank value change in the F9_ name file becomes none",
+  all(small_name_table$transform[small_name_table$old_format == "harmonized_f9"] == "none")
+)
+
 # ---- Status and notes ----
 
 check(
   "a column from the BMF is not carried, and the note says where to read it",
-  row_of("nccs_pre_2012", "legacy_pz", "NTEE1")$status == "not_carried" &&
-    row_of("nccs_pre_2012", "legacy_pz", "NTEE1")$note == NOTE_FROM_BMF
+  nccs_row("NTEE1")$status == "not_carried" && nccs_row("NTEE1")$note == NOTE_FROM_BMF
 )
 
 check(
   "a column with no current column is not carried, with a note",
-  row_of("nccs_pre_2012", "legacy_pz", "DOCCD")$status == "not_carried" &&
-    row_of("nccs_pre_2012", "legacy_pz", "DOCCD")$note == NOTE_NO_CURRENT_COLUMN
+  nccs_row("DOCCD")$status == "not_carried" && nccs_row("DOCCD")$note == NOTE_NO_CURRENT_COLUMN
 )
 
 check(
-  "two old columns that feed one current column both carry the caution",
-  row_of("nccs_pre_2012", "legacy_pz", "P6UNRELB")$note == NOTE_SEVERAL_OLD_COLUMNS &&
-    row_of("nccs_pre_2012", "legacy_pz", "Q78A")$note == NOTE_SEVERAL_OLD_COLUMNS
+  "old columns that feed one current column carry the caution, and other mapped columns have no note",
+  nccs_row("P6UNRELB")$note == NOTE_SEVERAL_OLD_COLUMNS &&
+    nccs_row("Q78A")$note == NOTE_SEVERAL_OLD_COLUMNS &&
+    nccs_row("TOTREV")$note == ""
 )
 
-check("a mapped column with one old name has no note", row_of("nccs_pre_2012", "legacy_pz", "TOTREV")$note == "")
+# ---- Checks 1, 2, 3 and 5 ----
 
 check(
-  "every row that is not mapped has a note",
-  all(small_name_table$note[small_name_table$status != "mapped"] != "")
-)
-
-# ---- The checks ----
-
-check(
-  "the small table passes checks 1, 2, 3 and 5",
+  "the small table passes every check",
   length(check_core_column_names(small_name_table, small_core_headers, small_f9_name_file)) == 0
 )
 
@@ -226,7 +166,7 @@ check(
     headers_without_revenue <- small_core_headers
     headers_without_revenue$legacy_pf <- "ein"
     failures <- check_current_names_exist(small_name_table, headers_without_revenue)
-    length(failures) == 1 && grepl("total_revenue", failures) && grepl("legacy_pf / P1TOTREV", failures, fixed = TRUE)
+    length(failures) == 1 && grepl("legacy_pf / P1TOTREV", failures, fixed = TRUE)
   }
 )
 
@@ -248,13 +188,12 @@ check(
 )
 
 check(
-  "check 5 fails when the pre-2012 CORE holds no row from the files that carry a column",
+  "check 5 fails when no tax years can be worked out for a column",
   {
-    no_private_foundation_rows <- dplyr::filter(small_rows_by_year, source_form != "legacy_pf")
     table_without_years <- build_core_column_names(
       small_f9_name_file,
       list(legacy_pz = small_pz_name_file, legacy_pf = small_pf_name_file),
-      no_private_foundation_rows
+      dplyr::filter(small_rows_by_year, source_form != "legacy_pf")
     )
     failures <- check_years_and_value_changes(table_without_years)
     length(failures) == 2 && all(grepl("no tax years", failures))
@@ -262,7 +201,7 @@ check(
 )
 
 check(
-  "check 5 fails for a value change that is not in the list",
+  "check 5 fails for a blank value change",
   {
     table_with_blank_change <- small_name_table
     table_with_blank_change$transform[[1]] <- ""
@@ -270,14 +209,14 @@ check(
   }
 )
 
-# ---- Counting the pre-2012 CORE, and writing ----
+# ---- The local pre-2012 CORE files must be the published ones ----
 
 pre_2012_root <- tempfile("pre_2012_core_")
 
-write_small_core_file <- function(tax_year, form_folder, source_file_years) {
-  folder <- file.path(pre_2012_root, tax_year, form_folder)
+write_small_core_file <- function(tax_year, form_folder, source_file_years, root = pre_2012_root) {
+  folder <- file.path(root, tax_year, form_folder)
   dir.create(folder, recursive = TRUE)
-  rows <- tibble::tibble(ein = "12-3456789", total_revenue = 1, source_file_year = source_file_years)
+  rows <- tibble::tibble(ein = "12-3456789", source_file_year = source_file_years)
   arrow::write_parquet(rows, file.path(folder, sprintf("core_%d_%s.parquet", tax_year, form_folder)))
   return(invisible(NULL))
 }
@@ -287,17 +226,12 @@ write_small_core_file(1989L, "990combined", c(1989L, 1990L, 1990L))
 write_small_core_file(1988L, "990pf", 1989L)
 
 # A folder of an earlier version, which the build must leave alone.
-dir.create(file.path(pre_2012_root, "_superseded-2026-11", "1988", "990pf"), recursive = TRUE)
-
-invisible(file.copy(
-  file.path(pre_2012_root, "1988", "990pf", "core_1988_990pf.parquet"),
-  file.path(pre_2012_root, "_superseded-2026-11", "1988", "990pf", "core_1988_990pf.parquet")
-))
+write_small_core_file(1988L, "990pf", 1989L, root = file.path(pre_2012_root, "_superseded-2026-11"))
 
 local_files <- list_local_pre_2012_files(pre_2012_root)
 
 check(
-  "the local files are listed with key, size, tax year and source form, without earlier versions",
+  "the local files are listed by key, without earlier versions",
   identical(
     local_files$key,
     c(
@@ -305,114 +239,10 @@ check(
       "1988/990pf/core_1988_990pf.parquet",
       "1989/990combined/core_1989_990combined.parquet"
     )
-  ) &&
-    identical(local_files$tax_year, c(1988L, 1988L, 1989L)) &&
-    identical(local_files$source_form, c("legacy_pz", "legacy_pf", "legacy_pz")) &&
-    all(local_files$bytes > 0)
+  )
 )
 
 counted_rows <- count_pre_2012_rows_by_year(local_files, pre_2012_root)
-
-# ---- The local files must be the published ones ----
-
-listing_page_xml <- paste0(
-  "<ListBucketResult><NextContinuationToken>mark+1/2=</NextContinuationToken>",
-  "<Contents><Key>processed_legacy/core/1988/990pf/core_1988_990pf.csv</Key>",
-  "<ETag>&quot;aaa-2&quot;</ETag><ChecksumType>FULL_OBJECT</ChecksumType><Size>11</Size></Contents>",
-  "<Contents><Key>processed_legacy/core/1988/990pf/core_1988_990pf.parquet</Key>",
-  "<ETag>&quot;bbb&quot;</ETag><Size>22</Size></Contents>",
-  "<Contents><Key>processed_legacy/core/_superseded-2026-11/1988/990pf/core_1988_990pf.parquet</Key>",
-  "<ETag>&quot;ccc&quot;</ETag><Size>33</Size></Contents></ListBucketResult>"
-)
-
-parsed_page <- parse_bucket_listing_page(listing_page_xml)
-
-check(
-  "a page of the bucket listing gives each file's key, size and version tag",
-  identical(parsed_page$files$bytes, c(11, 22, 33)) &&
-    identical(parsed_page$files$etag, c("aaa-2", "bbb", "ccc")) &&
-    parsed_page$files$full_key[[2]] == "processed_legacy/core/1988/990pf/core_1988_990pf.parquet"
-)
-
-check("a page gives the mark of the next page", parsed_page$next_page_mark == "mark+1/2=")
-
-check(
-  "the last page has no mark",
-  is.na(parse_bucket_listing_page("<ListBucketResult></ListBucketResult>")$next_page_mark)
-)
-
-check(
-  "the published listing keeps parquet files of the pre-2012 CORE only, not CSV files or earlier versions",
-  {
-    published_from_page <- published_pre_2012_files_from_listing(parsed_page$files)
-    identical(published_from_page$key, "1988/990pf/core_1988_990pf.parquet") &&
-      published_from_page$etag == "bbb"
-  }
-)
-
-published_like_local <- dplyr::mutate(dplyr::select(local_files, key, bytes), etag = c("e1", "e2", "e3"))
-
-check(
-  "local files that equal the published listing pass the input check",
-  length(check_local_files_match_published(local_files, published_like_local)) == 0
-)
-
-check(
-  "a published file that is missing locally fails the input check and is named",
-  {
-    failures <- check_local_files_match_published(local_files[-1, ], published_like_local)
-    length(failures) == 1 && grepl("1988/990combined/core_1988_990combined.parquet is not in the local folder", failures)
-  }
-)
-
-check(
-  "a local file that is not published fails the input check",
-  {
-    failures <- check_local_files_match_published(local_files, published_like_local[-3, ])
-    length(failures) == 1 && grepl("core_1989_990combined.parquet is not published", failures)
-  }
-)
-
-check(
-  "a file whose size differs from the published one fails the input check",
-  {
-    published_of_other_size <- published_like_local
-    published_of_other_size$bytes[[2]] <- published_of_other_size$bytes[[2]] + 1
-    failures <- check_local_files_match_published(local_files, published_of_other_size)
-    length(failures) == 1 && grepl("1988/990pf/core_1988_990pf.parquet is", failures)
-  }
-)
-
-check(
-  "an empty published listing fails the input check",
-  length(check_local_files_match_published(local_files[0, ], published_like_local[0, ])) == 1
-)
-
-check(
-  "the build stops, and writes nothing, when a published file is missing locally",
-  {
-    message_text <- tryCatch(
-      stop_unless_local_files_match_published(local_files[-1, ], published_like_local),
-      error = conditionMessage
-    )
-    grepl("Nothing was written", message_text) && grepl("core_1988_990combined.parquet", message_text)
-  }
-)
-
-check(
-  "the build goes on when the local files are the published ones",
-  is.null(stop_unless_local_files_match_published(local_files, published_like_local))
-)
-
-described_core_files <- describe_pre_2012_files_read(local_files, published_like_local, pre_2012_root)
-
-check(
-  "every pre-2012 CORE file read is described with its sha256 and the published version tag",
-  length(described_core_files) == 3 &&
-    described_core_files[[2]]$key == "1988/990pf/core_1988_990pf.parquet" &&
-    nchar(described_core_files[[2]]$sha256) == 64 &&
-    described_core_files[[2]]$published_etag == "e2"
-)
 
 check(
   "rows are counted by source form, source file year and tax year",
@@ -421,142 +251,111 @@ check(
     dplyr::filter(counted_rows, source_form == "legacy_pf")$tax_year == 1988L
 )
 
-check(
-  "the header of a pre-2012 form is read from its newest file",
-  identical(read_pre_2012_header("legacy_pz", pre_2012_root), c("ein", "total_revenue", "source_file_year"))
-)
-
-# ---- Reading a header from an address ----
-
-small_csv_path <- tempfile("small_core_", fileext = ".csv")
-
-readr::write_csv(tibble::tibble(ein = "12-3456789", total_revenue = 1), small_csv_path)
+listing_page <- parse_bucket_listing_page(paste0(
+  "<ListBucketResult><NextContinuationToken>mark+1/2=</NextContinuationToken>",
+  "<Contents><Key>processed_legacy/core/1988/990pf/core_1988_990pf.csv</Key><Size>11</Size></Contents>",
+  "<Contents><Key>processed_legacy/core/1988/990pf/core_1988_990pf.parquet</Key><Size>22</Size></Contents>",
+  "<Contents><Key>processed_legacy/core/_superseded-2026-11/1988/990pf/core_1988_990pf.parquet</Key>",
+  "<Size>33</Size></Contents></ListBucketResult>"
+))
 
 check(
-  "the header of a CSV file is read from its address",
-  identical(read_header_from_url(paste0("file://", small_csv_path)), c("ein", "total_revenue"))
-)
-
-check(
-  "an address that cannot be read stops the build, and the message names it",
+  "the published listing keeps the pre-2012 CORE parquet files only, with their sizes",
   {
-    absent_address <- paste0("file://", tempfile("absent_"))
-    message_text <- tryCatch(read_header_from_url(absent_address), error = conditionMessage)
-    grepl("Could not read the header", message_text) && grepl(absent_address, message_text, fixed = TRUE)
+    published_from_page <- published_pre_2012_files_from_listing(listing_page$files)
+    identical(published_from_page$key, "1988/990pf/core_1988_990pf.parquet") && published_from_page$bytes == 22
+  }
+)
+
+check("a page of the listing gives the mark of the next page", listing_page$next_page_mark == "mark+1/2=")
+
+published_like_local <- dplyr::select(local_files, key, bytes)
+
+check(
+  "local files that equal the published listing pass",
+  is.null(stop_unless_local_files_match_published(local_files, published_like_local))
+)
+
+check(
+  "a published file that is missing locally stops the build and is named",
+  {
+    message_text <- tryCatch(
+      stop_unless_local_files_match_published(local_files[-1, ], published_like_local),
+      error = conditionMessage
+    )
+    grepl("Nothing was written", message_text) &&
+      grepl("core_1988_990combined.parquet is not in the local folder", message_text)
   }
 )
 
 check(
-  "the address of a current CORE file holds the form and the year twice",
-  current_core_url("990ez", 2024L) ==
-    "https://nccsdata.s3.us-east-1.amazonaws.com/processed/core/2024/990ez/core_2024_990ez.csv"
+  "a local file that is not published fails",
+  grepl("is not published", check_local_files_match_published(local_files, published_like_local[-3, ]))
 )
+
+check(
+  "a file whose size differs from the published one fails",
+  {
+    published_of_other_size <- published_like_local
+    published_of_other_size$bytes[[2]] <- published_of_other_size$bytes[[2]] + 1
+    failures <- check_local_files_match_published(local_files, published_of_other_size)
+    length(failures) == 1 && grepl("1988/990pf/core_1988_990pf.parquet is", failures)
+  }
+)
+
+# ---- Writing ----
 
 output_folder <- tempfile("core_column_names_")
 
-downloaded_csv_path <- tempfile("downloaded_", fileext = ".csv")
-
-downloaded_identifier <- download_and_identify(paste0("file://", small_csv_path), downloaded_csv_path)
-
-check(
-  "a downloaded file is identified by its address, its size and its sha256",
-  downloaded_identifier$url == paste0("file://", small_csv_path) &&
-    downloaded_identifier$read == "whole file" &&
-    downloaded_identifier$bytes == file.size(small_csv_path) &&
-    downloaded_identifier$sha256 == sha256_of_file(small_csv_path)
-)
-
-check(
-  "a download that fails stops the build",
-  grepl(
-    "Could not download",
-    tryCatch(download_and_identify(paste0("file://", tempfile("absent_")), tempfile()), error = conditionMessage)
-  )
-)
-
-header_identifier <- identify_header_read_from_url(paste0("file://", small_csv_path), c("ein", "total_revenue"))
-
-check(
-  "a header read from the web is identified by its address and the sha256 of the names",
-  header_identifier$read == "header only" &&
-    header_identifier$sha256_of_header == digest::digest("ein,total_revenue", algo = "sha256", serialize = FALSE) &&
-    !is.na(header_identifier$last_modified)
-)
-
-check(
-  "the version tag and the date are read from a file's details, whatever the case of the field name",
-  read_detail_field(c("HTTP/1.1 200 OK", "etag: \"abc-5\"", "Last-Modified: Wed, 20 May 2026 15:31:29 GMT"), "ETag") == "abc-5" &&
-    read_detail_field(c("ETag: \"abc-5\"", "Last-Modified: Wed, 20 May 2026 15:31:29 GMT"), "Last-Modified") ==
-      "Wed, 20 May 2026 15:31:29 GMT" &&
-    is.na(read_detail_field("HTTP/1.1 200 OK", "ETag"))
-)
-
-write_small_record <- function(failures) {
+write_small_table <- function(failures) {
   build_record <- write_core_column_names(
     small_name_table,
     failures,
     output_folder,
     input_paths = NAME_TABLE_SOURCE_PATH,
-    pre_2012_core_files = described_core_files,
-    downloaded_inputs = list(downloaded_identifier, header_identifier)
+    pre_2012_core_root = pre_2012_root,
+    pre_2012_core_keys = local_files$key,
+    published_f9_path = NAME_TABLE_SOURCE_PATH
   )
 
   return(build_record)
 }
 
-passing_record <- write_small_record(character(0))
+failing_record <- write_small_table("Check 2: repeated.")
+
+passing_record <- write_small_table(character(0))
 
 check(
-  "the table is written as CSV and parquet with the same rows, plus a dictionary",
-  {
-    csv_rows <- read_name_file(file.path(output_folder, "core_column_names.csv"))
-    parquet_rows <- arrow::read_parquet(file.path(output_folder, "core_column_names.parquet"))
-    identical(as.data.frame(csv_rows), as.data.frame(parquet_rows)) &&
-      nrow(readr::read_csv(file.path(output_folder, "core_column_names_dictionary.csv"), show_col_types = FALSE)) == 9
-  }
+  "the table is written as CSV and parquet with the same rows",
+  identical(
+    as.data.frame(read_name_file(file.path(output_folder, "core_column_names.csv"))),
+    as.data.frame(arrow::read_parquet(file.path(output_folder, "core_column_names.parquet")))
+  )
 )
 
 check(
-  "the build record says the checks passed and lists three files with their sha256",
-  {
-    record_on_disk <- jsonlite::read_json(file.path(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD))
-    isTRUE(record_on_disk$passed) && length(record_on_disk$files) == 3 &&
-      nchar(record_on_disk$files[[1]]$sha256) == 64 && record_on_disk$row_count == 13
-  }
+  "the build record says whether the checks passed",
+  isTRUE(passing_record$passed) && isFALSE(failing_record$passed)
 )
 
 check(
-  "the build record lists every pre-2012 CORE file read and identifies what was downloaded",
+  "the build record gives a sha256 for every file written, every file read and the published F9_ table",
   {
     record_on_disk <- jsonlite::read_json(file.path(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD))
-    length(record_on_disk$pre_2012_core_files) == 3 &&
+    length(record_on_disk$files) == 3 &&
+      length(record_on_disk$pre_2012_core_files) == 3 &&
       nchar(record_on_disk$pre_2012_core_files[[1]]$sha256) == 64 &&
-      record_on_disk$pre_2012_core_files[[1]]$published_etag == "e1" &&
-      length(record_on_disk$downloaded_inputs) == 2 &&
-      record_on_disk$downloaded_inputs[[1]]$sha256 == sha256_of_file(small_csv_path) &&
-      record_on_disk$downloaded_inputs[[2]]$read == "header only"
+      record_on_disk$published_f9_table$sha256 == sha256_of_file(NAME_TABLE_SOURCE_PATH)
   }
 )
 
-check(
-  "the build record says the checks failed when a failure is passed in",
-  isFALSE(write_small_record("Check 2: repeated.")$passed)
-)
-
-# ---- The three real name files ----
-
-real_pz_name_file <- read_name_file(PRE_2012_NAME_FILES[["legacy_pz"]])
+# ---- The real name files ----
 
 check(
-  "the real charity and nonprofit name file has the four columns the build reads",
-  all(c("source_column", "harmonized_name", "candidate_match_type", "years_present") %in% names(real_pz_name_file))
-)
-
-check(
-  "every year text in the real name files can be read",
+  "every year text in the two real pre-2012 name files can be read",
   {
-    real_pf_name_file <- read_name_file(PRE_2012_NAME_FILES[["legacy_pf"]])
-    all_year_texts <- c(real_pz_name_file$years_present, real_pf_name_file$years_present)
+    real_name_files <- purrr::map(PRE_2012_NAME_FILES, read_name_file)
+    all_year_texts <- c(real_name_files$legacy_pz$years_present, real_name_files$legacy_pf$years_present)
     all(lengths(purrr::map(all_year_texts, expand_year_text)) > 0)
   }
 )

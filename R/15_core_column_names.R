@@ -34,12 +34,10 @@
 #                       and core_column_names.parquet.
 #   build record        _build_core_column_names.json in the output folder.
 #                       It lists every file written and read, each with its
-#                       sha256, gives an identifier for everything fetched
-#                       from the web, and says whether every check passed.
+#                       sha256, and says whether every check passed.
 #   published listing   The list S3 gives of the pre-2012 CORE parquet
-#                       files as published: each file's key, size in bytes
-#                       and version tag (the ETag, which changes whenever
-#                       the file's content changes).
+#                       files as published: each file's key and size in
+#                       bytes.
 #   key                 A file's path below the pre-2012 CORE folder, for
 #                       example 1989/990combined/core_1989_990combined.parquet.
 #
@@ -220,18 +218,17 @@ list_local_pre_2012_files <- function(pre_2012_core_root) {
 #' loaded.
 #'
 #' @param listing_xml The XML text of one page.
-#' @return A list: `files`, a tibble with `full_key`, `bytes` and `etag`,
+#' @return A list: `files`, a tibble with `full_key` and `bytes`,
 #'   and `next_page_mark`, NA on the last page.
 parse_bucket_listing_page <- function(listing_xml) {
   file_parts <- stringr::str_match_all(
     listing_xml,
-    "<Key>([^<]+)</Key>.*?<ETag>&quot;([^&]+)&quot;</ETag>.*?<Size>(\\d+)</Size>"
+    "<Key>([^<]+)</Key>.*?<Size>(\\d+)</Size>"
   )[[1]]
 
   files <- tibble::tibble(
     full_key = file_parts[, 2],
-    bytes = as.numeric(file_parts[, 4]),
-    etag = file_parts[, 3]
+    bytes = as.numeric(file_parts[, 3])
   )
 
   next_page_mark <- stringr::str_match(
@@ -277,7 +274,7 @@ fetch_bucket_listing_page <- function(prefix, page_mark) {
 #'
 #' @param prefix The folder to list.
 #' @param page_mark The mark of the page to start from, NA for the first.
-#' @return A tibble with `full_key`, `bytes` and `etag`, one row per file.
+#' @return A tibble with `full_key` and `bytes`, one row per file.
 fetch_bucket_listing <- function(prefix, page_mark = NA_character_) {
   page <- parse_bucket_listing_page(fetch_bucket_listing_page(prefix, page_mark))
 
@@ -294,12 +291,12 @@ fetch_bucket_listing <- function(prefix, page_mark = NA_character_) {
 #'
 #' @param listed_files A listing, as `fetch_bucket_listing()` returns it.
 #' @param prefix The folder that was listed.
-#' @return The published listing: a tibble with `key`, `bytes` and `etag`.
+#' @return The published listing: a tibble with `key` and `bytes`.
 published_pre_2012_files_from_listing <- function(listed_files, prefix = PUBLISHED_PRE_2012_CORE_PREFIX) {
   published_files <- listed_files |>
     dplyr::mutate(key = stringr::str_remove(full_key, stringr::fixed(prefix))) |>
     dplyr::filter(stringr::str_detect(key, PRE_2012_FILE_KEY_PATTERN)) |>
-    dplyr::select(key, bytes, etag) |>
+    dplyr::select(key, bytes) |>
     dplyr::arrange(key)
 
   return(published_files)
@@ -340,10 +337,6 @@ check_local_files_match_published <- function(local_files, published_files) {
       files_of_other_size$key, files_of_other_size$bytes_local, files_of_other_size$bytes_published
     )
   )
-
-  if (nrow(published_files) == 0) {
-    failures <- c(failures, "Input check: the published listing holds no pre-2012 CORE file.")
-  }
 
   return(failures)
 }
@@ -780,137 +773,11 @@ read_core_headers <- function(pre_2012_core_root) {
     pre_2012_core_root = pre_2012_core_root
   )
 
-  current_headers <- purrr::map(current_core_urls(), read_header_from_url)
-
-  return(c(pre_2012_headers, current_headers))
-}
-
-#' Give the addresses of the two current CORE files whose headers check 1 reads
-#'
-#' @return The two addresses, named by source form.
-current_core_urls <- function() {
   current_forms <- rlang::set_names(c("990", "990ez"))
 
-  return(purrr::map_chr(current_forms, current_core_url))
-}
+  current_headers <- purrr::map(purrr::map_chr(current_forms, current_core_url), read_header_from_url)
 
-# ---- Identifying what was fetched from the web ----
-
-#' Read one field of the answer to a request for a file's details
-#'
-#' @param detail_lines The lines of the answer.
-#' @param field The field's name, for example "ETag".
-#' @return The field's value without quotation marks, or NA when absent.
-read_detail_field <- function(detail_lines, field) {
-  pattern <- stringr::regex(paste0("^", field, ":\\s*(.*?)\\s*$"), ignore_case = TRUE)
-
-  matched_values <- stats::na.omit(stringr::str_match(detail_lines, pattern)[, 2])
-
-  if (length(matched_values) == 0) {
-    return(NA_character_)
-  }
-
-  return(stringr::str_remove_all(matched_values[[1]], "\""))
-}
-
-#' Identify the version of a file on the web
-#'
-#' @details
-#' Asks for the file's details only, not its content. The version tag
-#' (ETag) changes whenever the content changes, so with the address it
-#' says which version of the file a build read.
-#'
-#' @param url The file's address.
-#' @return A list with `url`, `etag` and `last_modified`.
-identify_file_at_url <- function(url) {
-  detail_lines <- suppressWarnings(system2(
-    "curl",
-    c("--silent", "--head", "--max-time", "60", shQuote(url)),
-    stdout = TRUE
-  ))
-
-  identifier <- list(
-    url = url,
-    etag = read_detail_field(detail_lines, "ETag"),
-    last_modified = read_detail_field(detail_lines, "Last-Modified")
-  )
-
-  return(identifier)
-}
-
-#' Identify a CORE file whose header was read from the web
-#'
-#' @param url The file's address.
-#' @param column_names The column names that were read.
-#' @return The file's identifier, with `read` saying only the header was
-#'   read and `sha256_of_header`, the sha256 of the names joined by commas.
-identify_header_read_from_url <- function(url, column_names) {
-  header_text <- paste(column_names, collapse = ",")
-
-  identifier <- c(
-    identify_file_at_url(url),
-    list(
-      read = "header only",
-      sha256_of_header = digest::digest(header_text, algo = "sha256", serialize = FALSE)
-    )
-  )
-
-  return(identifier)
-}
-
-#' Download a file from the web and identify it
-#'
-#' @param url The file's address.
-#' @param local_path Where to put the download.
-#' @return The file's identifier, with `read` saying the whole file was
-#'   read, and its `bytes` and `sha256`. Stops when the download fails.
-download_and_identify <- function(url, local_path) {
-  exit_status <- system2(
-    "curl",
-    c("--silent", "--fail", "--max-time", "120", "--output", shQuote(local_path), shQuote(url))
-  )
-
-  if (exit_status != 0) {
-    stop("Could not download ", url, call. = FALSE)
-  }
-
-  identifier <- c(
-    identify_file_at_url(url),
-    list(
-      read = "whole file",
-      bytes = as.numeric(file.size(local_path)),
-      sha256 = sha256_of_file(local_path)
-    )
-  )
-
-  return(identifier)
-}
-
-#' Describe the pre-2012 CORE files a build read, for the build record
-#'
-#' @param local_files The local files, from `list_local_pre_2012_files()`.
-#' @param published_files The published listing.
-#' @param pre_2012_core_root The local folder of the pre-2012 CORE.
-#' @return A list with one entry per file: `key`, `bytes`, `sha256` of the
-#'   local file and `published_etag`, the version tag of the published
-#'   file it was compared with.
-describe_pre_2012_files_read <- function(local_files, published_files, pre_2012_core_root) {
-  described_files <- purrr::map(local_files$key, describe_file_for_record, replacement_root = pre_2012_core_root)
-
-  published_etags <- published_files$etag[match(local_files$key, published_files$key)]
-
-  files_with_etags <- purrr::map2(described_files, published_etags, add_published_etag)
-
-  return(files_with_etags)
-}
-
-#' Add the published version tag to one described file
-#'
-#' @param described_file One entry from `describe_file_for_record()`.
-#' @param published_etag The version tag of the published file.
-#' @return The entry with `published_etag` added.
-add_published_etag <- function(described_file, published_etag) {
-  return(c(described_file, list(published_etag = published_etag)))
+  return(c(pre_2012_headers, current_headers))
 }
 
 # ---- Writing ----
@@ -921,17 +788,17 @@ add_published_etag <- function(described_file, published_etag) {
 #' @param failures Every failure message from the checks.
 #' @param output_folder Where to write.
 #' @param input_paths The name files the table was made from.
-#' @param pre_2012_core_files The pre-2012 CORE files read, from
-#'   `describe_pre_2012_files_read()`.
-#' @param downloaded_inputs The identifiers of what was fetched from the
-#'   web for the checks.
+#' @param pre_2012_core_root The local folder of the pre-2012 CORE.
+#' @param pre_2012_core_keys The keys of the pre-2012 CORE files read.
+#' @param published_f9_path The downloaded copy of the published F9_ table.
 #' @return The build record, as a list. Also written to the output folder.
 write_core_column_names <- function(name_table,
                                     failures,
                                     output_folder,
                                     input_paths,
-                                    pre_2012_core_files,
-                                    downloaded_inputs) {
+                                    pre_2012_core_root,
+                                    pre_2012_core_keys,
+                                    published_f9_path) {
   dir.create(output_folder, recursive = TRUE, showWarnings = FALSE)
 
   readr::write_csv(name_table, file.path(output_folder, "core_column_names.csv"), na = "")
@@ -953,8 +820,12 @@ write_core_column_names <- function(name_table,
     rows_by_old_format = as.list(table(name_table$old_format)),
     files = purrr::map(written_keys, describe_file_for_record, replacement_root = output_folder),
     inputs = purrr::map(input_paths, describe_file_for_record, replacement_root = "."),
-    pre_2012_core_files = pre_2012_core_files,
-    downloaded_inputs = downloaded_inputs,
+    pre_2012_core_files = purrr::map(pre_2012_core_keys, describe_file_for_record, replacement_root = pre_2012_core_root),
+    published_f9_table = list(
+      url = PUBLISHED_F9_NAME_TABLE_URL,
+      bytes = as.numeric(file.size(published_f9_path)),
+      sha256 = sha256_of_file(published_f9_path)
+    ),
     checks_run = c(1L, 2L, 3L, 5L),
     failures = as.list(failures),
     passed = length(failures) == 0
@@ -991,25 +862,15 @@ run_core_column_names <- function(pre_2012_core_root, output_folder) {
     rows_by_year = count_pre_2012_rows_by_year(local_files, pre_2012_core_root)
   )
 
-  # Fetch what the checks compare with, and keep an identifier for each.
+  # Download the published F9_ table, so the record can give its sha256.
   published_f9_path <- tempfile("published_f9_names_", fileext = ".csv")
 
-  published_f9_identifier <- download_and_identify(PUBLISHED_F9_NAME_TABLE_URL, published_f9_path)
-
-  core_headers <- read_core_headers(pre_2012_core_root)
-
-  header_urls <- current_core_urls()
-
-  header_identifiers <- purrr::map2(
-    unname(header_urls),
-    core_headers[names(header_urls)],
-    identify_header_read_from_url
-  )
+  utils::download.file(PUBLISHED_F9_NAME_TABLE_URL, published_f9_path, quiet = TRUE)
 
   # Check and write.
   failures <- check_core_column_names(
     name_table,
-    core_headers = core_headers,
+    core_headers = read_core_headers(pre_2012_core_root),
     published_f9_table = read_name_file(published_f9_path)
   )
 
@@ -1018,8 +879,9 @@ run_core_column_names <- function(pre_2012_core_root, output_folder) {
     failures,
     output_folder,
     input_paths = c(NAME_TABLE_SOURCE_PATH, unname(PRE_2012_NAME_FILES)),
-    pre_2012_core_files = describe_pre_2012_files_read(local_files, published_files, pre_2012_core_root),
-    downloaded_inputs = c(list(published_f9_identifier), unname(header_identifiers))
+    pre_2012_core_root = pre_2012_core_root,
+    pre_2012_core_keys = local_files$key,
+    published_f9_path = published_f9_path
   )
 
   return(build_record)

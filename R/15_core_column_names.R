@@ -82,7 +82,7 @@ NAME_TABLE_COLUMN_DESCRIPTIONS <- c(
   years = "The tax years the mapping covers. A tax year is the year the return's period ends.",
   source_file_years = "For nccs_pre_2012 rows: the years in the names of the NCCS files that hold the old column. Blank for harmonized_f9 rows.",
   transform = "How the value in the current column differs from the value in the old column: ein_dashed, tax_period, subsection_code, indicator_to_logical, efile_indicator, amount_to_number or none.",
-  status = "mapped; empty (the old column is in the harmonized files with no values); not_carried (an NCCS column that the CORE does not hold).",
+  status = "mapped; empty (the old column is in the harmonized files and is blank in every row); not_carried (an NCCS column that the CORE does not hold).",
   note = "A plain sentence for every row that is not mapped, and for rows that need a caution."
 )
 

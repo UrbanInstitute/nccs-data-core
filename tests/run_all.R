@@ -44,6 +44,7 @@ TEST_FILES <- c(
   "test_harmonized_all_years.R",
   "test_pre_2012_copy_aside.R",
   "test_filled_values_check.R",
+  "test_core_column_names.R",
   "test_parquet.R"
 )
 

@@ -3,99 +3,51 @@
 # Tests the list of old and new CORE column names against the data
 # (ADR 0043, amendment of 2026-12-08, check 4; backlog row 9m).
 #
-# ---- What this step does ----
-#
-# The name table (built by R/15_core_column_names.R) holds pairs such as
+# What it proves: for every pair in the name table, such as
 #
 #     old column TOTREV  ->  current column total_revenue
 #
-# This step asks, for each pair: does total_revenue in the pre-2012 CORE
-# really hold what TOTREV held in the NCCS files? It reads both, finds
-# the same tax returns in each, and compares the two columns return by
-# return.
+# the current column in the pre-2012 CORE holds what the old column held
+# in the NCCS files, on every tax return that can be matched one for one.
 #
-# ---- Terms used in this file ----
+# It only reads and compares. It changes no data file. Where a function
+# "keeps", "drops" or "empties" something, it does so in a copy in memory.
 #
-# These add to the terms at the top of R/15_core_column_names.R.
+# The full account, with worked examples and the reason for every rule, is
+# in docs/core-column-names-value-check.md. Read that page first.
+#
+# Outline: for each kind of file and each year of NCCS files
+#
+#   1. Read the NCCS files as the pre-2012 step reads them.
+#        read_nccs_rows_of_one_year()
+#   2. Where two old columns share a current column, keep the one the
+#      pre-2012 step picked.
+#        keep_old_values_the_core_uses()
+#   3. Read the pre-2012 CORE rows that came from those files.
+#        read_core_rows_of_one_year()
+#   4. Match each return on both sides, leaving out returns that cannot be
+#      matched with certainty.
+#        join_nccs_rows_to_core_rows()
+#   5. Compare each pair, return by return.
+#        compare_pairs_of_one_year()
+#
+# Then check_values_match() turns the comparisons of all years into
+# failure messages, and run_core_column_names_value_check() writes the
+# results.
+#
+# Terms used in this file, added to those at the top of
+# R/15_core_column_names.R
 #
 #   pair            One row of the name table: an old column and the
 #                   current column that holds it.
 #   value change    How the pre-2012 step rewrites a value when it copies
-#                   it. The name table records one for each pair. Example:
-#                   "amount_to_number" turns the text (1,200) into -1200.
-#   expected value  An old value after its value change. It is what the
-#                   current column should hold. For (1,200) the expected
-#                   value is -1200.
+#                   it. Example: (1,200) becomes -1200.
+#   expected value  An old value after its value change: what the current
+#                   column should hold.
 #   comparison      The result for one pair in the NCCS files of one year:
-#                   how many returns were compared, and on how many the
-#                   current column does not hold the expected value.
+#                   returns compared, and returns that differ.
 #
-# ---- A worked example ----
-#
-#   NCCS file of 1998              pre-2012 CORE
-#   EIN        TAXPER  TOTREV      ein         tax_period  total_revenue
-#   010000001  199812  (1,200)     01-0000001  199812      -1200
-#
-# The return is the same one in both (same EIN, same period end). The
-# expected value of (1,200) is -1200. The current column holds -1200. The
-# return is compared, and it does not differ.
-#
-# ---- Returns that are left out, and why ----
-#
-# The pre-2012 CORE keeps one row per return. A return is compared for a
-# pair only when the step can be sure which old value that row came from.
-# Four kinds of return are left out.
-#
-# 1. The pre-2012 CORE row came from the NCCS files of another year.
-#    The same return is often in the files of several years. The pre-2012
-#    CORE keeps the copy from the newest year, so only that year's files
-#    are compared with it.
-#
-# 2. The return is in the NCCS files of that year twice.
-#    The files do not say which of the two copies the pre-2012 CORE kept.
-#
-# 3. The expected value is blank.
-#    The pre-2012 step fills a blank from an older year's copy of the
-#    return, so the current column may rightly hold a value here.
-#
-# 4. Another old column was used for this return.
-#    Sometimes two old columns are paired with the same current column.
-#    The current column can hold only one of them. The pre-2012 step uses
-#    the first one that is filled, going by the order of the columns in
-#    the NCCS file. Example, with P6UNRELB before Q78A in the file:
-#
-#        P6UNRELB  Q78A    the current column holds
-#        Y         N       Y   (P6UNRELB comes first and is filled)
-#        (blank)   N       N   (P6UNRELB is blank, so Q78A is used)
-#
-#    The first return is compared for P6UNRELB only, the second for Q78A
-#    only.
-#
-# ---- When the step reports a failure ----
-#
-# For a pair, in either of two cases:
-#
-#   - On some compared return, the current column does not hold the
-#     expected value.
-#   - No return could be compared at all, in any year.
-#
-# The second case has two known causes. The name table may record the
-# wrong value change: a wrong one usually gives a blank expected value on
-# every return. Or the old column is never the first filled one (see 4
-# above), so the pre-2012 CORE does not hold its values at all.
-#
-# ---- What this step does not do ----
-#
-# It only reads and compares. It changes no data file: not the NCCS
-# files, not the pre-2012 CORE. Where a function below "keeps", "drops" or
-# "empties" something, it does so in a copy held in memory for the
-# comparison. It does not build or change the name table, and it does not
-# write to S3.
-#
-# ---- Usage ----
-#
-# From the repo root, on a computer that holds the NCCS files and the
-# pre-2012 CORE, after R/15_core_column_names.R has run:
+# Usage, from the repo root, after R/15_core_column_names.R has run:
 #
 #   Rscript R/16_core_column_names_value_check.R <nccs_source_root> <pre_2012_core_root> <output_folder>
 #
@@ -122,10 +74,9 @@ NCCS_PERIOD_END_COLUMN <- "taxper"
 # table, the CORE columns get this prefix so the names stay apart.
 CORE_COLUMN_PREFIX <- "core__"
 
-# Each value change is made by a function of the pre-2012 step. Each of
-# those functions looks for its values in a column with a fixed name. This
-# gives that name for each value change. The last two functions accept any
-# name, so a plain one is used.
+# Each value change is made by a function of the pre-2012 step, and each
+# of those functions looks for its values in a column with a fixed name.
+# The last two functions accept any name, so a plain one is used.
 COLUMN_NAME_FOR_VALUE_CHANGE <- c(
   ein_dashed = "ein",
   tax_period = "tax_period",
@@ -146,19 +97,9 @@ VALUE_CHECK_LOG <- "core_column_names_value_check_log.txt"
 #' Work out the expected values of old values
 #'
 #' @details
-#' Applies one value change with the pre-2012 step's own function, so this
-#' check and the pre-2012 step cannot come to disagree about what a value
-#' change does.
-#'
-#' | Value change           | Old value   | Expected value |
-#' |------------------------|-------------|----------------|
-#' | `ein_dashed`           | `123456789` | `12-3456789`   |
-#' | `tax_period`           | ` 199812 `  | `199812`       |
-#' | `subsection_code`      | `03`        | `3`            |
-#' | `indicator_to_logical` | `Y`         | `TRUE`         |
-#' | `efile_indicator`      | `E`         | `TRUE`         |
-#' | `amount_to_number`     | `(1,200)`   | `-1200`        |
-#' | `none`                 | `kept`      | `kept`         |
+#' Calls the pre-2012 step's own function for the value change, so this
+#' check and the pre-2012 step cannot come to disagree. Example: with
+#' "amount_to_number", `(1,200)` gives `-1200`.
 #'
 #' @param old_values The values of an old column, as text.
 #' @param value_change One value change from `ALLOWED_VALUE_CHANGES`.
@@ -195,11 +136,11 @@ apply_value_change <- function(old_values, value_change) {
 #' Say which text values are filled
 #'
 #' @details
-#' The pre-2012 step treats a missing value and an empty string alike, as
-#' blank. This does the same.
+#' Like the pre-2012 step, this treats a missing value and an empty string
+#' alike, as empty.
 #'
 #' @param text_values Values as text.
-#' @return TRUE for each filled value, FALSE for each blank.
+#' @return TRUE for each filled value, FALSE for each empty one.
 is_filled_text <- function(text_values) {
   is_missing <- is.na(text_values)
 
@@ -208,38 +149,16 @@ is_filled_text <- function(text_values) {
   return(!is_missing & !is_empty_string)
 }
 
-# ---- Old columns that share a current column ----
+# ---- Step 2: two old columns for one current column ----
 
-#' Where two old columns share one current column, keep the one the pre-2012 step picked
+#' Where old columns share one current column, keep the one the pre-2012 step picked
 #'
 #' @details
-#' The situation. Sometimes two old columns are paired with the same
-#' current column. `p6unrelb` and `q78a` are an example: both hold the
-#' answer to "did the organization have unrelated business income?". The
-#' current column has room for one answer per return, so the pre-2012
-#' step picks one. Its rule: read the old columns from left to right, as
-#' they sit in the NCCS file, and take the first one that is filled.
-#'
-#' What this function does. It copies that rule. In each row it keeps the
-#' first filled column and empties the others. Afterwards, any value still
-#' in one of these old columns is a value the pre-2012 CORE should hold.
-#'
-#' Why. Without it, the check would compare a value the pre-2012 step
-#' never picked with the current column, and report a difference that is
-#' not real.
-#'
-#' Example. Each row is one return. `p6unrelb` is left of `q78a` in the
-#' file.
-#'
-#' | Return | In the file: `p6unrelb` | `q78a` | Afterwards: `p6unrelb` | `q78a`  |
-#' |--------|-------------------------|--------|------------------------|---------|
-#' | 1      | `Y`                     | `N`    | `Y`                    | (empty) |
-#' | 2      | (empty)                 | `N`    | (empty)                | `N`     |
-#'
-#' Return 1: both are filled, and `p6unrelb` is further left, so the
-#' pre-2012 step picked `Y`. The `N` is emptied, because the pre-2012 CORE
-#' never received it. Return 2: `p6unrelb` is empty, so the pre-2012 step
-#' picked the `N` from `q78a`. Nothing is emptied.
+#' The pre-2012 step reads these old columns from left to right, as they
+#' sit in the NCCS file, and takes the first one that is filled. This
+#' copies that rule: in each row it keeps the first filled column and
+#' empties the others. See "Two old columns for one current column" in
+#' docs/core-column-names-value-check.md.
 #'
 #' @param nccs_rows The rows of one NCCS file, with the columns in the
 #'   order of the file.
@@ -265,26 +184,14 @@ keep_first_filled_old_column <- function(nccs_rows, old_columns) {
   return(nccs_rows)
 }
 
-#' Apply the picking rule to every current column that has several old columns
+#' Apply the picking rule to every current column of one NCCS file
 #'
 #' @details
-#' `keep_first_filled_old_column()` handles one current column. This
-#' function calls it once for each current column in the name table, so a
-#' whole NCCS file is handled in one go.
-#'
-#' Steps:
-#'
-#' 1. Group the old columns by the current column they are paired with.
-#'    Most groups hold one old column. A few hold two or more.
-#' 2. For each group, keep the first filled old column in each row and
-#'    empty the others. A group of one is left as it is.
-#'
-#' The result is a copy of the file's rows in memory, used only for the
-#' comparison. No file is changed.
-#'
-#' Run it on one NCCS file at a time. The charity file and the nonprofit
-#' file of one year can have their columns in different orders, and the
-#' order decides which old column is picked.
+#' Groups the old columns by current column and runs
+#' `keep_first_filled_old_column()` on each group. A group of one old
+#' column is left as it is. Run it on one NCCS file at a time: the two
+#' files of one year can order their columns differently, and the order
+#' decides which old column is picked.
 #'
 #' @param nccs_rows The rows of one NCCS file, every column as text,
 #'   column names in lower case, columns in the order of the file.
@@ -305,38 +212,18 @@ keep_old_values_the_core_uses <- function(nccs_rows, pairs) {
   return(rows_with_used_values)
 }
 
-# ---- Finding the same return on both sides ----
+# ---- Step 4: matching each return on both sides ----
 
-#' Drop the returns that the check cannot match with certainty
+#' Drop the returns that cannot be matched with certainty
 #'
 #' @details
-#' This prepares the NCCS rows for matching with the pre-2012 CORE. It
-#' returns rows, not a count, and it does not judge whether any value is
-#' right. The counting happens later, in `compare_one_pair()`.
+#' Returns rows, not a count. Three steps:
 #'
-#' Steps:
-#'
-#' 1. Add the two columns that identify a return in the pre-2012 CORE:
-#'    the EIN with a dash (`return_ein`) and the period end
-#'    (`return_tax_period`). They are made with the pre-2012 step's own
-#'    value changes, so they match the pre-2012 CORE exactly.
-#' 2. Drop rows without a usable EIN or period end. They cannot be matched
-#'    to a pre-2012 CORE row.
-#' 3. Drop every return that is in these files more than once. The
-#'    pre-2012 CORE kept one of the copies, and the files do not say which.
-#'    Comparing the wrong copy would report a difference that is not real.
-#'
-#' Example, for the NCCS files of one year:
-#'
-#' | EIN         | Period end | Kept?                           |
-#' |-------------|------------|---------------------------------|
-#' | `010000001` | `199812`   | Yes. In the files once.         |
-#' | `010000003` | `199812`   | No. In the files twice.         |
-#' | `010000003` | `199812`   | No. In the files twice.         |
-#' | `010000004` | (empty)    | No. No period end to match on.  |
-#'
-#' The result is a copy of the rows in memory, used only for the
-#' comparison. No file is changed.
+#' 1. Add the EIN with a dash and the period end, which identify a return
+#'    in the pre-2012 CORE.
+#' 2. Drop rows without a usable EIN or period end.
+#' 3. Drop every return that is in these files more than once: the files
+#'    do not say which copy the pre-2012 CORE kept.
 #'
 #' @param nccs_rows The rows of the NCCS files of one year, every column
 #'   as text, column names in lower case.
@@ -364,6 +251,9 @@ keep_returns_found_once <- function(nccs_rows) {
 }
 
 #' Put each return's NCCS row beside its pre-2012 CORE row
+#'
+#' @details
+#' A return that is on one side only is left out.
 #'
 #' @param nccs_rows The rows of the NCCS files of one year.
 #' @param core_rows The pre-2012 CORE rows that came from those files,
@@ -396,21 +286,15 @@ join_nccs_rows_to_core_rows <- function(nccs_rows, core_rows) {
   return(joined_rows)
 }
 
-# ---- Comparing ----
+# ---- Step 5: comparing ----
 
 #' Say on which returns the current column holds the expected value
 #'
 #' @details
-#' This is the comparison at the centre of the check. It answers: after
-#' the value change, is the old value what the current column holds?
-#'
-#' The two sides do not always have the same type. The period end is one
-#' case: the value change leaves it as text ("199812") and the pre-2012
-#' CORE holds it as a number (199812). So when the current column is a
-#' number, both sides are compared as numbers. Otherwise both are compared
-#' as text.
-#'
-#' A blank current value never counts as equal.
+#' The comparison at the centre of the check. When the current column is
+#' a number, both sides are compared as numbers (the period end is text
+#' on one side and a number on the other). Otherwise both are compared as
+#' text. An empty current value never counts as equal.
 #'
 #' @param expected_values The expected values.
 #' @param core_values The current column's values for the same returns.
@@ -425,13 +309,18 @@ core_holds_expected_value <- function(expected_values, core_values) {
     is_equal <- as.character(expected_values) == as.character(core_values)
   }
 
-  # Comparing with a blank gives NA. That counts as not equal.
+  # Comparing with an empty value gives NA. That counts as not equal.
   is_known_equal <- !is.na(is_equal) & is_equal
 
   return(is_known_equal)
 }
 
 #' Compare one pair on the returns of one year
+#'
+#' @details
+#' This is where returns are counted. A return with an empty expected
+#' value is not compared: the pre-2012 step may have filled the current
+#' column from an older year's copy of the return.
 #'
 #' @param old_name The old column, as the name table writes it.
 #' @param current_name The current column.
@@ -448,8 +337,6 @@ compare_one_pair <- function(old_name, current_name, transform, joined_rows) {
 
   core_values <- joined_rows[[core_column]]
 
-  # A blank expected value is not compared: the pre-2012 step may have
-  # filled the current column from an older year's copy of the return.
   is_compared <- !is.na(expected_values)
 
   holds_expected_value <- core_holds_expected_value(expected_values, core_values)
@@ -469,12 +356,12 @@ compare_one_pair <- function(old_name, current_name, transform, joined_rows) {
 #' Compare every pair on the returns of one year
 #'
 #' @details
+#' Matches the returns once, then runs `compare_one_pair()` for each pair.
 #' A pair whose old column is not in that year's NCCS files gives no
 #' comparison.
 #'
-#' @param nccs_rows The rows of the NCCS files of one year, every column
-#'   as text, column names in lower case, already passed through
-#'   `keep_old_values_the_core_uses()`.
+#' @param nccs_rows The rows of the NCCS files of one year, already passed
+#'   through `keep_old_values_the_core_uses()`.
 #' @param core_rows The pre-2012 CORE rows that came from those files.
 #' @param pairs The pairs of this source form.
 #' @return A tibble of comparisons, one row per pair whose old column the
@@ -496,13 +383,13 @@ compare_pairs_of_one_year <- function(nccs_rows, core_rows, pairs) {
   return(comparisons)
 }
 
-# ---- Check 4 ----
+# ---- Check 4: from comparisons to failure messages ----
 
 #' Keep the pairs that check 4 tests
 #'
 #' @details
-#' Check 4 covers the original NCCS names only, and of those only the rows
-#' that have a current column (status "mapped").
+#' The original NCCS names only, and of those only the rows that have a
+#' current column (status "mapped").
 #'
 #' @param name_table The name table.
 #' @return The pairs to test.
@@ -518,12 +405,15 @@ pairs_to_check <- function(name_table) {
 
 #' Check 4: the current column holds the expected value
 #'
+#' @details
+#' A pair fails when a compared return differs in any year, and when no
+#' return could be compared in any year.
+#'
 #' @param comparisons Every comparison of every year, with `source_form`
 #'   and `source_file_year` added.
 #' @param name_table The name table.
-#' @return Failure messages: one for each pair with a return that differs,
-#'   and one for each pair for which no return could be compared. No
-#'   messages when every pair passes.
+#' @return Failure messages, one per failing pair. No messages when every
+#'   pair passes.
 check_values_match <- function(comparisons, name_table) {
   # Add the comparisons of all years up, pair by pair.
   #
@@ -566,18 +456,14 @@ check_values_match <- function(comparisons, name_table) {
   return(failures)
 }
 
-# ---- Reading the two sides ----
+# ---- Steps 1 and 3: reading the two sides ----
 
 #' Read one NCCS file the way the pre-2012 step reads it
 #'
 #' @details
-#' Three steps. The first two are the pre-2012 step's own functions, so
-#' this check sees a file exactly as the pre-2012 step does.
-#'
-#' 1. Read the file with every column as text.
-#' 2. Check the period end, and rebuild it for the 1999 charity file,
-#'    where it is damaged.
-#' 3. Keep only the old values the pre-2012 step uses.
+#' Uses the pre-2012 step's own reader and its period end check, which
+#' rebuilds the damaged period end of the 1999 charity file. Then applies
+#' the picking rule (step 2).
 #'
 #' @param path The NCCS file.
 #' @param pairs The pairs of the file's source form.
@@ -599,9 +485,9 @@ read_one_nccs_file <- function(path, pairs, logger) {
 #' Read the NCCS files of one source form and one year
 #'
 #' @details
-#' For charities and nonprofits a year has two files, for private
-#' foundations one. The rows of both are returned as one table. A column
-#' that only one of the files has is blank for the rows of the other.
+#' Charities and nonprofits have two files a year, private foundations
+#' one. The rows come back as one table. A column that only one file has
+#' is empty for the rows of the other.
 #'
 #' @param source_form "legacy_pz" or "legacy_pf".
 #' @param source_file_year The year in the names of the NCCS files.
@@ -631,6 +517,10 @@ read_nccs_rows_of_one_year <- function(source_form, source_file_year, nccs_sourc
 
 #' Read the rows of one pre-2012 CORE file that came from the NCCS files of one year
 #'
+#' @details
+#' Each pre-2012 CORE row records the year of the NCCS file it came from,
+#' in `source_file_year`.
+#'
 #' @param path The pre-2012 CORE parquet file.
 #' @param source_file_year The year in the names of the NCCS files.
 #' @param columns The columns to return.
@@ -653,8 +543,8 @@ read_core_rows_of_one_file <- function(path, source_file_year, columns) {
 #'
 #' @details
 #' The pre-2012 CORE has one file per tax year, and the NCCS files of one
-#' year hold returns of several tax years. `rows_by_year` says which tax
-#' years, so only those files are read.
+#' year hold returns of several tax years. `rows_by_year` says which, so
+#' only those files are read.
 #'
 #' @param source_form "legacy_pz" or "legacy_pf".
 #' @param source_file_year The year in the names of the NCCS files.
@@ -696,7 +586,12 @@ read_core_rows_of_one_year <- function(source_form,
   return(core_rows)
 }
 
+# ---- Steps 1 to 5 for one kind of file and one year ----
+
 #' Read both sides for one source form and one year, and compare them
+#'
+#' @details
+#' Runs steps 1 to 5 of the outline at the top of this file.
 #'
 #' @param source_form "legacy_pz" or "legacy_pf".
 #' @param source_file_year The year in the names of the NCCS files.
@@ -748,10 +643,9 @@ compare_one_form_and_year <- function(source_form,
 #' Run check 4, and write the comparisons and the record of the check
 #'
 #' @details
-#' Writes two files to the output folder: every comparison as a CSV file,
-#' and a small record that says whether the check passed. The record names
-#' the name table it checked by its sha256, so a later step can tell
-#' whether the table it is about to publish is the one that passed.
+#' Writes every comparison as a CSV file, and a small record that says
+#' whether the check passed and gives the sha256 of the name table it
+#' checked.
 #'
 #' @param nccs_source_root The folder of the NCCS files.
 #' @param pre_2012_core_root The local folder of the pre-2012 CORE.

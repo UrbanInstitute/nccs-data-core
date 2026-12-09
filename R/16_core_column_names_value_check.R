@@ -33,13 +33,17 @@
 #     the file does not say which copy the pre-2012 CORE kept);
 #   - the changed old value is not blank (a blank may have been filled
 #     from an older file);
-#   - no other old column that feeds the same current column is filled
-#     (when two are filled, the pre-2012 step keeps the first).
+#   - the old column is the one the pre-2012 step takes for that return.
+#     When several old columns feed one current column, the pre-2012 step
+#     takes the first filled one, in the order of the columns in the NCCS
+#     file. The value of any later one is not in the pre-2012 CORE.
 #
 # Check 4 fails a row of the name table when a compared return differs in
-# any NCCS file year, and when no return could be compared at all. A wrong
-# value change usually turns every value blank, so it shows as the second
-# kind of failure.
+# any NCCS file year, and when no return could be compared at all. The
+# second kind of failure has two causes. A wrong value change usually turns
+# every value blank. And an old column that is never the first filled one
+# of those that feed its current column is never taken, so the pre-2012
+# CORE does not hold its values.
 #
 # What this file does not do: it does not build or change the name table,
 # it does not write to S3, and it does not upload anything.
@@ -172,6 +176,68 @@ is_same_core_value <- function(changed_old_values, core_values) {
   return(!is.na(is_equal) & is_equal)
 }
 
+#' Blank some values of one column
+#'
+#' @param values The values of a column.
+#' @param is_blanked TRUE for each value to blank.
+#' @return The values, with NA where `is_blanked` is TRUE.
+blank_where <- function(values, is_blanked) {
+  values[is_blanked] <- NA
+
+  return(values)
+}
+
+#' Blank, among old columns that feed one current column, the values the pre-2012 step does not take
+#'
+#' @param nccs_rows The rows of one NCCS file, columns in the file's order.
+#' @param old_columns The old columns that feed one current column, in
+#'   lower case.
+#' @return The rows. In each row only the first filled one of those
+#'   columns, in the file's column order, keeps its value.
+blank_old_values_not_taken_for_one_current_column <- function(nccs_rows, old_columns) {
+  columns_in_file_order <- intersect(names(nccs_rows), old_columns)
+
+  is_filled_by_column <- purrr::map(nccs_rows[columns_in_file_order], is_filled_text)
+
+  # For each column: is one of the columns before it filled?
+  is_filled_up_to_column <- purrr::accumulate(is_filled_by_column, `|`, .init = rep(FALSE, nrow(nccs_rows)))
+
+  is_filled_before_column <- utils::head(is_filled_up_to_column, -1)
+
+  nccs_rows[columns_in_file_order] <- purrr::map2(
+    nccs_rows[columns_in_file_order],
+    is_filled_before_column,
+    blank_where
+  )
+
+  return(nccs_rows)
+}
+
+#' Blank the old values the pre-2012 step does not take
+#'
+#' @details
+#' Where several old columns feed one current column, the pre-2012 step
+#' takes the first filled one in the order of the columns in the NCCS
+#' file. This must run on one file at a time, because two files of one
+#' NCCS file year can have their columns in different orders.
+#'
+#' @param nccs_rows The rows of one NCCS file, every column as text,
+#'   column names in lower case, columns in the file's order.
+#' @param name_rows The mapped name table rows for the original NCCS names
+#'   of this source form.
+#' @return The rows, with only the values the pre-2012 step takes.
+blank_old_values_not_taken <- function(nccs_rows, name_rows) {
+  old_columns_by_current_column <- split(tolower(name_rows$old_name), name_rows$current_name)
+
+  rows_with_values_taken <- purrr::reduce(
+    old_columns_by_current_column,
+    blank_old_values_not_taken_for_one_current_column,
+    .init = nccs_rows
+  )
+
+  return(rows_with_values_taken)
+}
+
 #' Keep the NCCS rows of returns that are in the NCCS file year once
 #'
 #' @details
@@ -224,44 +290,20 @@ join_nccs_rows_to_core_rows <- function(nccs_rows, core_rows) {
   return(joined_rows)
 }
 
-#' Say on which returns another old column that feeds the same current column is filled
-#'
-#' @param old_name The old column being compared.
-#' @param current_name The current column it feeds.
-#' @param joined_rows The table from `join_nccs_rows_to_core_rows()`.
-#' @param name_rows The name table rows of this source form.
-#' @return TRUE for each return where one of the other old columns is filled.
-has_another_filled_old_column <- function(old_name, current_name, joined_rows, name_rows) {
-  old_names_that_feed <- name_rows$old_name[name_rows$current_name == current_name]
-
-  other_old_columns <- intersect(
-    setdiff(tolower(old_names_that_feed), tolower(old_name)),
-    names(joined_rows)
-  )
-
-  is_filled_by_column <- purrr::map(joined_rows[other_old_columns], is_filled_text)
-
-  return(purrr::reduce(is_filled_by_column, `|`, .init = rep(FALSE, nrow(joined_rows))))
-}
-
 #' Compare one old column with the current column it feeds
 #'
 #' @param old_name The old column, as the name table writes it.
 #' @param current_name The current column.
 #' @param transform The value change the name table records.
 #' @param joined_rows The table from `join_nccs_rows_to_core_rows()`.
-#' @param name_rows The name table rows of this source form.
 #' @return A one-row tibble, the comparison: `old_name`, `current_name`,
 #'   `returns_compared` and `returns_different`.
-compare_one_old_column <- function(old_name, current_name, transform, joined_rows, name_rows) {
+compare_one_old_column <- function(old_name, current_name, transform, joined_rows) {
   changed_old_values <- apply_value_change(joined_rows[[tolower(old_name)]], transform)
 
   core_values <- joined_rows[[paste0(CORE_COLUMN_PREFIX, current_name)]]
 
-  is_blank_old_value <- is.na(changed_old_values)
-
-  is_compared <- !is_blank_old_value &
-    !has_another_filled_old_column(old_name, current_name, joined_rows, name_rows)
+  is_compared <- !is.na(changed_old_values)
 
   is_different <- is_compared & !is_same_core_value(changed_old_values, core_values)
 
@@ -282,7 +324,8 @@ compare_one_old_column <- function(old_name, current_name, transform, joined_row
 #' comparison.
 #'
 #' @param nccs_rows The rows of one NCCS file year, every column as text,
-#'   column names in lower case.
+#'   column names in lower case, holding only the old values the pre-2012
+#'   step takes (see `blank_old_values_not_taken()`).
 #' @param core_rows The pre-2012 CORE rows that came from that file year.
 #' @param name_rows The mapped name table rows for the original NCCS names
 #'   of this source form.
@@ -298,8 +341,7 @@ compare_values_of_file_year <- function(nccs_rows, core_rows, name_rows) {
   comparisons <- purrr::pmap(
     name_rows_in_file_year,
     compare_one_old_column,
-    joined_rows = joined_rows,
-    name_rows = name_rows
+    joined_rows = joined_rows
   ) |>
     purrr::list_rbind()
 
@@ -368,17 +410,21 @@ check_values_match <- function(comparisons, name_table) {
 #' @details
 #' Uses the pre-2012 step's own reader and its period end rebuild, so the
 #' 1999 charity file gets the same period ends here as in the pre-2012
-#' CORE.
+#' CORE. Then keeps, among old columns that feed one current column, only
+#' the values the pre-2012 step takes.
 #'
 #' @param path The NCCS file.
+#' @param name_rows The mapped name table rows for the original NCCS names
+#'   of the file's source form.
 #' @param logger A log4r logger.
-#' @return The file's rows, every column as text, names in lower case.
-read_one_nccs_file <- function(path, logger) {
+#' @return A tibble of the file's rows, every column as text, names in
+#'   lower case.
+read_one_nccs_file <- function(path, name_rows, logger) {
   nccs_rows <- read_legacy_source(path, logger)
 
   check_or_rebuild_legacy_period_end(nccs_rows, basename(path), logger)
 
-  return(nccs_rows)
+  return(blank_old_values_not_taken(tibble::as_tibble(nccs_rows), name_rows))
 }
 
 #' Read the rows of one NCCS file year
@@ -386,16 +432,23 @@ read_one_nccs_file <- function(path, logger) {
 #' @param source_form "legacy_pz" or "legacy_pf".
 #' @param source_file_year The source file year.
 #' @param nccs_source_root The folder of the NCCS source files.
+#' @param name_rows The mapped name table rows for the original NCCS names
+#'   of this source form.
 #' @param logger A log4r logger.
 #' @return A tibble of the rows of every NCCS file of that form and year.
-read_nccs_rows_of_file_year <- function(source_form, source_file_year, nccs_source_root, logger) {
+read_nccs_rows_of_file_year <- function(source_form, source_file_year, nccs_source_root, name_rows, logger) {
   files_of_form <- list_legacy_sources(PRE_2012_FORM_FOLDERS[[source_form]], nccs_source_root)
 
   is_of_file_year <- stringr::str_starts(basename(files_of_form), sprintf("CORE-%d-", source_file_year))
 
-  nccs_rows <- purrr::map(files_of_form[is_of_file_year], read_one_nccs_file, logger = logger) |>
-    data.table::rbindlist(use.names = TRUE, fill = TRUE) |>
-    tibble::as_tibble()
+  # Binding by column name: a column one file lacks is blank for its rows.
+  nccs_rows <- purrr::map(
+    files_of_form[is_of_file_year],
+    read_one_nccs_file,
+    name_rows = name_rows,
+    logger = logger
+  ) |>
+    purrr::list_rbind()
 
   return(nccs_rows)
 }
@@ -478,7 +531,7 @@ compare_one_file_year <- function(source_form,
   name_rows <- rows_to_check_values_of(name_table) |>
     dplyr::filter(.data$source_form == form_of_file_year)
 
-  nccs_rows <- read_nccs_rows_of_file_year(source_form, source_file_year, nccs_source_root, logger)
+  nccs_rows <- read_nccs_rows_of_file_year(source_form, source_file_year, nccs_source_root, name_rows, logger)
 
   core_rows <- read_core_rows_of_file_year(
     source_form, source_file_year, rows_by_year, local_files, pre_2012_core_root,

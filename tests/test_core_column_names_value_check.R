@@ -39,7 +39,8 @@ small_name_rows <- tibble::tribble(
   dplyr::mutate(old_format = "nccs_pre_2012", source_form = "legacy_pz", status = "mapped")
 
 # One NCCS file year. Return 3 is in the file twice. Return 4 has both old
-# columns of the shared current column filled. Return 5 has a blank amount.
+# columns of the shared current column filled: the pre-2012 step takes
+# P6UNRELB, which comes first in the file. Return 5 has a blank amount.
 small_nccs_rows <- tibble::tribble(
   ~ein,        ~taxper,  ~totrev,   ~p6unrelb, ~q78a,
   "010000001", "198912", "(1,200)", "Y",       NA,
@@ -65,6 +66,11 @@ small_core_rows <- tibble::tribble(
 comparison_of <- function(old_name, comparisons) {
   return(comparisons[comparisons$old_name == old_name, ])
 }
+
+# The file as the check reads it: only the old values the pre-2012 step takes.
+small_nccs_rows_as_filed <- small_nccs_rows
+
+small_nccs_rows <- blank_old_values_not_taken(small_nccs_rows_as_filed, small_name_rows)
 
 small_comparisons <- compare_values_of_file_year(small_nccs_rows, small_core_rows, small_name_rows) |>
   dplyr::mutate(source_form = "legacy_pz", source_file_year = 1989L)
@@ -95,9 +101,21 @@ check(
 )
 
 check(
-  "a return with two filled old columns for one current column is compared for neither",
-  comparison_of("P6UNRELB", small_comparisons)$returns_compared == 1 &&
+  "a return with two filled old columns for one current column is compared for the first in the file only",
+  comparison_of("P6UNRELB", small_comparisons)$returns_compared == 2 &&
     comparison_of("Q78A", small_comparisons)$returns_compared == 1
+)
+
+check(
+  "which old column is first follows the order of the columns in the file",
+  {
+    rows_in_other_order <- dplyr::relocate(small_nccs_rows_as_filed, q78a, .before = p6unrelb)
+
+    rows_taken <- blank_old_values_not_taken(rows_in_other_order, small_name_rows)
+
+    identical(rows_taken$q78a[[5]], "N") && is.na(rows_taken$p6unrelb[[5]]) &&
+      identical(rows_taken$p6unrelb[[1]], "Y") && identical(rows_taken$totrev, small_nccs_rows_as_filed$totrev)
+  }
 )
 
 check(
@@ -199,7 +217,7 @@ check(
     dir.create(dirname(file.path(core_folder, core_key)), recursive = TRUE)
 
     # The charity file and the nonprofit file of 1989 make one NCCS file year.
-    names_as_nccs_writes_them <- dplyr::rename_with(small_nccs_rows, toupper)
+    names_as_nccs_writes_them <- dplyr::rename_with(small_nccs_rows_as_filed, toupper)
     readr::write_csv(names_as_nccs_writes_them[1:3, ], file.path(nccs_folder, "CORE-1989-501C3-CHARITIES-PZ.csv"), na = "")
     # The nonprofit file has its columns in another order and one more column.
     nonprofit_rows <- names_as_nccs_writes_them[4:6, ] |>
@@ -242,7 +260,7 @@ check(
     damaged_rows <- tibble::tibble(EIN = "010000001", TAXPER = "199012", FISYR = "1999", ACCPER = "6")
     readr::write_csv(damaged_rows, file.path(nccs_folder, "CORE-1999-501C3-CHARITIES-PZ.csv"))
 
-    nccs_rows <- read_nccs_rows_of_file_year("legacy_pz", 1999L, nccs_folder, log4r::logger(threshold = "FATAL"))
+    nccs_rows <- read_nccs_rows_of_file_year("legacy_pz", 1999L, nccs_folder, small_name_rows, log4r::logger(threshold = "FATAL"))
 
     identical(nccs_rows$taxper, "199906")
   }

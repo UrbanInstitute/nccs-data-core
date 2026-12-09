@@ -48,8 +48,8 @@
 #
 # What this file does not do: it does not check values against the NCCS
 # files (check 4 of the amendment; that check reads every NCCS file and is
-# a separate step), it does not write to S3, and it does not upload
-# anything.
+# a separate step, R/16_core_column_names_value_check.R), it does not
+# write to S3, and it does not upload anything.
 #
 # Usage (from the repo root, where the pre-2012 CORE has been built):
 #   Rscript R/15_core_column_names.R <pre_2012_core_root> <output_folder>

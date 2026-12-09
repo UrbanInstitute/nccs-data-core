@@ -7,8 +7,8 @@
 # Run from repo root:  Rscript tests/test_core_column_names_value_check.R
 #
 # "Name table", "value change", "source form" and "source file year" are
-# defined at the top of R/15_core_column_names.R. "Comparison" and "feeds"
-# are defined at the top of R/16_core_column_names_value_check.R.
+# defined at the top of R/15_core_column_names.R. "Pair", "expected value" and
+# "comparison" are defined at the top of R/16_core_column_names_value_check.R.
 
 suppressPackageStartupMessages({
   library(here)
@@ -70,9 +70,9 @@ comparison_of <- function(old_name, comparisons) {
 # The file as the check reads it: only the old values the pre-2012 step takes.
 small_nccs_rows_as_filed <- small_nccs_rows
 
-small_nccs_rows <- blank_old_values_not_taken(small_nccs_rows_as_filed, small_name_rows)
+small_nccs_rows <- keep_old_values_the_core_uses(small_nccs_rows_as_filed, small_name_rows)
 
-small_comparisons <- compare_values_of_file_year(small_nccs_rows, small_core_rows, small_name_rows) |>
+small_comparisons <- compare_pairs_of_one_year(small_nccs_rows, small_core_rows, small_name_rows) |>
   dplyr::mutate(source_form = "legacy_pz", source_file_year = 1989L)
 
 # ---- The value changes, as the decision record lists them ----
@@ -111,7 +111,7 @@ check(
   {
     rows_in_other_order <- dplyr::relocate(small_nccs_rows_as_filed, q78a, .before = p6unrelb)
 
-    rows_taken <- blank_old_values_not_taken(rows_in_other_order, small_name_rows)
+    rows_taken <- keep_old_values_the_core_uses(rows_in_other_order, small_name_rows)
 
     identical(rows_taken$q78a[[5]], "N") && is.na(rows_taken$p6unrelb[[5]]) &&
       identical(rows_taken$p6unrelb[[1]], "Y") && identical(rows_taken$totrev, small_nccs_rows_as_filed$totrev)
@@ -126,7 +126,7 @@ check(
 
 check(
   "an old column that the NCCS file does not hold gives no comparison",
-  nrow(compare_values_of_file_year(dplyr::select(small_nccs_rows, -totrev), small_core_rows, small_name_rows)) == 4
+  nrow(compare_pairs_of_one_year(dplyr::select(small_nccs_rows, -totrev), small_core_rows, small_name_rows)) == 4
 )
 
 # ---- Check 4 ----
@@ -141,7 +141,7 @@ check(
   {
     core_rows_with_other_amounts <- dplyr::mutate(small_core_rows, total_revenue = total_revenue + 1)
 
-    comparisons <- compare_values_of_file_year(small_nccs_rows, core_rows_with_other_amounts, small_name_rows) |>
+    comparisons <- compare_pairs_of_one_year(small_nccs_rows, core_rows_with_other_amounts, small_name_rows) |>
       dplyr::mutate(source_form = "legacy_pz", source_file_year = 1989L)
 
     failures <- check_values_match(comparisons, small_name_rows)
@@ -155,7 +155,7 @@ check(
   {
     core_rows_with_a_blank <- dplyr::mutate(small_core_rows, total_revenue = dplyr::if_else(ein == "01-0000002", NA_real_, total_revenue))
 
-    comparisons_of_1990 <- compare_values_of_file_year(small_nccs_rows, core_rows_with_a_blank, small_name_rows) |>
+    comparisons_of_1990 <- compare_pairs_of_one_year(small_nccs_rows, core_rows_with_a_blank, small_name_rows) |>
       dplyr::mutate(source_form = "legacy_pz", source_file_year = 1990L)
 
     failures <- check_values_match(dplyr::bind_rows(small_comparisons, comparisons_of_1990), small_name_rows)
@@ -182,7 +182,7 @@ check(
     name_rows_with_wrong_change <- small_name_rows |>
       dplyr::mutate(transform = dplyr::if_else(old_name == "TOTREV", "indicator_to_logical", transform))
 
-    comparisons <- compare_values_of_file_year(small_nccs_rows, small_core_rows, name_rows_with_wrong_change) |>
+    comparisons <- compare_pairs_of_one_year(small_nccs_rows, small_core_rows, name_rows_with_wrong_change) |>
       dplyr::mutate(source_form = "legacy_pz", source_file_year = 1989L)
 
     failures <- check_values_match(comparisons, name_rows_with_wrong_change)
@@ -234,7 +234,7 @@ check(
     dir.create(dirname(file.path(core_folder, foundation_key)))
     arrow::write_parquet(core_rows_on_disk[, c("ein", "source_file_year")], file.path(core_folder, foundation_key))
 
-    comparisons <- compare_one_file_year(
+    comparisons <- compare_one_form_and_year(
       source_form = "legacy_pz",
       source_file_year = 1989L,
       name_table = small_name_rows,
@@ -260,7 +260,7 @@ check(
     damaged_rows <- tibble::tibble(EIN = "010000001", TAXPER = "199012", FISYR = "1999", ACCPER = "6")
     readr::write_csv(damaged_rows, file.path(nccs_folder, "CORE-1999-501C3-CHARITIES-PZ.csv"))
 
-    nccs_rows <- read_nccs_rows_of_file_year("legacy_pz", 1999L, nccs_folder, small_name_rows, log4r::logger(threshold = "FATAL"))
+    nccs_rows <- read_nccs_rows_of_one_year("legacy_pz", 1999L, nccs_folder, small_name_rows, log4r::logger(threshold = "FATAL"))
 
     identical(nccs_rows$taxper, "199906")
   }

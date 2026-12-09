@@ -124,7 +124,15 @@ NOTE_FROM_BMF <- "This column came from the BMF, not from the return. The CORE d
 
 NOTE_NO_CURRENT_COLUMN <- "No CORE column holds this."
 
-NOTE_SEVERAL_OLD_COLUMNS <- "Several old columns feed this current column. Where more than one is filled, the pre-2012 step keeps the first that is not blank."
+NOTE_SEVERAL_OLD_COLUMNS <- "The current column takes its value from more than one old column. For each return, the pre-2012 step used the first of them that was filled, in the order of the columns in the NCCS file. So for some returns the current column holds another old column than this one."
+
+# Old columns whose pairing is known to be wrong in meaning. The pre-2012
+# CORE does hold their values in the current column, so the row stays
+# "mapped", and the note warns the reader. Backlog row 9p in nccs-contracts
+# tracks the review; remove an entry here when its pairing is corrected.
+CAUTION_BY_OLD_NAME <- c(
+  RETE_BOY = "Caution: RETE_BOY is retained earnings at the beginning of the year, not net rental income. The pre-2012 CORE holds its values in net_rent_real. Do not read net_rent_real as net rental income for returns from the NCCS files of 1997 to 2010. NCCS is reviewing this pairing."
+)
 
 CORE_COLUMN_NAMES_BUILD_RECORD <- "_build_core_column_names.json"
 
@@ -506,11 +514,15 @@ rows_for_nccs_names <- function(name_file, source_form, rows_by_year) {
   rows_with_counts <- named_rows |>
     dplyr::add_count(current_name, name = "old_names_for_current_name")
 
+  # A known wrong pairing has its own caution, which comes before the
+  # general one. The look-up gives NA for every other old column.
   noted_rows <- rows_with_counts |>
     dplyr::mutate(
+      own_caution = unname(CAUTION_BY_OLD_NAME[old_name]),
       note = dplyr::case_when(
         status == "not_carried" & is_from_bmf ~ NOTE_FROM_BMF,
         status == "not_carried" ~ NOTE_NO_CURRENT_COLUMN,
+        !is.na(own_caution) ~ own_caution,
         old_names_for_current_name > 1 ~ NOTE_SEVERAL_OLD_COLUMNS,
         TRUE ~ ""
       )

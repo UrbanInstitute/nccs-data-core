@@ -22,4 +22,4 @@ jobs:
   contracts-guard:
     uses: UrbanInstitute/nccs-contracts/.github/workflows/contracts-guard.yml@main
     with:
-      paths_regex: '^(R/08_upload\.R|R/09_parquet\.R|R/config\.R|R/run_.*\.R)$'
+      paths_regex: '^(R/08_upload\.R|R/17_core_column_names_upload\.R|R/09_parquet\.R|R/config\.R|R/run_.*\.R)$'

@@ -206,26 +206,43 @@ is_filled_text <- function(text_values) {
 
 # ---- Old columns that share a current column ----
 
-#' Keep, in each row, only the first filled one of some old columns
+#' Where two old columns share one current column, keep the one the pre-2012 step picked
 #'
 #' @details
-#' Use this for old columns that are paired with the same current column.
-#' The pre-2012 step uses the first filled one, going by the order of the
-#' columns in the NCCS file. This function blanks the others, so that what
-#' is left is exactly what the pre-2012 CORE should hold.
+#' The situation. Sometimes two old columns are paired with the same
+#' current column. `p6unrelb` and `q78a` are an example: both hold the
+#' answer to "did the organization have unrelated business income?". The
+#' current column has room for one answer per return, so the pre-2012
+#' step picks one. Its rule: read the old columns from left to right, as
+#' they sit in the NCCS file, and take the first one that is filled.
 #'
-#' Example, with `p6unrelb` before `q78a` in the file:
+#' What this function does. It copies that rule. In each row it keeps the
+#' first filled column and empties the others. Afterwards, any value still
+#' in one of these old columns is a value the pre-2012 CORE should hold.
 #'
-#' | Before: `p6unrelb` | `q78a` | After: `p6unrelb` | `q78a`  |
-#' |--------------------|--------|-------------------|---------|
-#' | `Y`                | `N`    | `Y`               | (blank) |
-#' | (blank)            | `N`    | (blank)           | `N`     |
+#' Why. Without it, the check would compare a value the pre-2012 step
+#' never picked with the current column, and report a difference that is
+#' not real.
+#'
+#' Example. Each row is one return. `p6unrelb` is left of `q78a` in the
+#' file.
+#'
+#' | Return | In the file: `p6unrelb` | `q78a` | Afterwards: `p6unrelb` | `q78a`  |
+#' |--------|-------------------------|--------|------------------------|---------|
+#' | 1      | `Y`                     | `N`    | `Y`                    | (empty) |
+#' | 2      | (empty)                 | `N`    | (empty)                | `N`     |
+#'
+#' Return 1: both are filled, and `p6unrelb` is further left, so the
+#' pre-2012 step picked `Y`. The `N` is emptied, because the pre-2012 CORE
+#' never received it. Return 2: `p6unrelb` is empty, so the pre-2012 step
+#' picked the `N` from `q78a`. Nothing is emptied.
 #'
 #' @param nccs_rows The rows of one NCCS file, with the columns in the
 #'   order of the file.
 #' @param old_columns The old columns that share one current column, in
 #'   lower case.
-#' @return The rows, with the later filled columns blanked.
+#' @return The rows. In each row, only the first filled one of those
+#'   columns still has its value.
 keep_first_filled_old_column <- function(nccs_rows, old_columns) {
   columns_in_file_order <- intersect(names(nccs_rows), old_columns)
 

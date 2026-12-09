@@ -86,7 +86,11 @@
 #
 # ---- What this step does not do ----
 #
-# It does not build or change the name table. It does not write to S3.
+# It only reads and compares. It changes no data file: not the NCCS
+# files, not the pre-2012 CORE. Where a function below "keeps", "drops" or
+# "empties" something, it does so in a copy held in memory for the
+# comparison. It does not build or change the name table, and it does not
+# write to S3.
 #
 # ---- Usage ----
 #
@@ -261,20 +265,32 @@ keep_first_filled_old_column <- function(nccs_rows, old_columns) {
   return(nccs_rows)
 }
 
-#' Keep only the old values the pre-2012 step uses
+#' Apply the picking rule to every current column that has several old columns
 #'
 #' @details
-#' Runs `keep_first_filled_old_column()` once for each current column. For
-#' a current column with a single old column it changes nothing.
+#' `keep_first_filled_old_column()` handles one current column. This
+#' function calls it once for each current column in the name table, so a
+#' whole NCCS file is handled in one go.
 #'
-#' This must run on one NCCS file at a time. The charity file and the
-#' nonprofit file of one year can have their columns in different orders,
-#' and the order decides which old column is used.
+#' Steps:
+#'
+#' 1. Group the old columns by the current column they are paired with.
+#'    Most groups hold one old column. A few hold two or more.
+#' 2. For each group, keep the first filled old column in each row and
+#'    empty the others. A group of one is left as it is.
+#'
+#' The result is a copy of the file's rows in memory, used only for the
+#' comparison. No file is changed.
+#'
+#' Run it on one NCCS file at a time. The charity file and the nonprofit
+#' file of one year can have their columns in different orders, and the
+#' order decides which old column is picked.
 #'
 #' @param nccs_rows The rows of one NCCS file, every column as text,
 #'   column names in lower case, columns in the order of the file.
 #' @param pairs The pairs of the file's source form.
-#' @return The rows, holding only the old values the pre-2012 step uses.
+#' @return The rows. Every value still in an old column is one the
+#'   pre-2012 step picked.
 keep_old_values_the_core_uses <- function(nccs_rows, pairs) {
   old_columns_in_lower_case <- tolower(pairs$old_name)
 
@@ -291,21 +307,41 @@ keep_old_values_the_core_uses <- function(nccs_rows, pairs) {
 
 # ---- Finding the same return on both sides ----
 
-#' Keep the NCCS rows of returns that are in the NCCS files of one year once
+#' Drop the returns that the check cannot match with certainty
 #'
 #' @details
-#' Adds the two columns the pre-2012 CORE identifies a return by: the EIN
-#' with a dash and the period end. They are made with the pre-2012 step's
-#' own value changes, so they match the pre-2012 CORE exactly.
+#' This prepares the NCCS rows for matching with the pre-2012 CORE. It
+#' returns rows, not a count, and it does not judge whether any value is
+#' right. The counting happens later, in `compare_one_pair()`.
 #'
-#' Two kinds of row are dropped. A row without a usable EIN or period end
-#' cannot be matched to a pre-2012 CORE row. And when a return is in the
-#' files twice, the files do not say which copy the pre-2012 CORE kept.
+#' Steps:
+#'
+#' 1. Add the two columns that identify a return in the pre-2012 CORE:
+#'    the EIN with a dash (`return_ein`) and the period end
+#'    (`return_tax_period`). They are made with the pre-2012 step's own
+#'    value changes, so they match the pre-2012 CORE exactly.
+#' 2. Drop rows without a usable EIN or period end. They cannot be matched
+#'    to a pre-2012 CORE row.
+#' 3. Drop every return that is in these files more than once. The
+#'    pre-2012 CORE kept one of the copies, and the files do not say which.
+#'    Comparing the wrong copy would report a difference that is not real.
+#'
+#' Example, for the NCCS files of one year:
+#'
+#' | EIN         | Period end | Kept?                           |
+#' |-------------|------------|---------------------------------|
+#' | `010000001` | `199812`   | Yes. In the files once.         |
+#' | `010000003` | `199812`   | No. In the files twice.         |
+#' | `010000003` | `199812`   | No. In the files twice.         |
+#' | `010000004` | (empty)    | No. No period end to match on.  |
+#'
+#' The result is a copy of the rows in memory, used only for the
+#' comparison. No file is changed.
 #'
 #' @param nccs_rows The rows of the NCCS files of one year, every column
 #'   as text, column names in lower case.
-#' @return The rows of returns that appear once, with the added columns
-#'   `return_ein` and `return_tax_period`.
+#' @return The rows of returns that are in the files once, with the added
+#'   columns `return_ein` and `return_tax_period`.
 keep_returns_found_once <- function(nccs_rows) {
   identified_rows <- nccs_rows |>
     dplyr::mutate(

@@ -153,7 +153,80 @@ check(
       error = conditionMessage
     )
 
-    grepl("differs from the local file", upload_error)
+    version_has_no_folder_record <- !file.exists(file.path(storage_that_damages_files$uri, "v2026_12", "_manifest.json"))
+
+    grepl("differs from the local file", upload_error) && version_has_no_folder_record
+  }
+)
+
+check(
+  "a second upload completes a latest folder that the first upload left incomplete, and leaves the version alone",
+  {
+    output_folder <- write_small_output_folder()
+    published_folder <- upload_to_new_folder(output_folder)
+    unlink(file.path(published_folder, "latest", "core_column_names.parquet"))
+
+    # The second upload runs from a later commit.
+    keys_written_again <- upload_core_column_names(output_folder, folder_storage(published_folder), "v2026_12", "def456")
+
+    version_record <- readLines(file.path(published_folder, "v2026_12", "_manifest.json"))
+    latest_record <- readLines(file.path(published_folder, "latest", "_manifest.json"))
+
+    all(startsWith(keys_written_again, "latest/")) &&
+      file.exists(file.path(published_folder, "latest", "core_column_names.parquet")) &&
+      identical(latest_record, version_record)
+  }
+)
+
+check(
+  "the upload stops when a published version has its folder record but one of its files has changed",
+  {
+    output_folder <- write_small_output_folder()
+    published_folder <- upload_to_new_folder(output_folder)
+    cat("damage", file = file.path(published_folder, "v2026_12", "core_column_names.csv"), append = TRUE)
+
+    upload_error <- tryCatch(upload_to_new_folder(output_folder, published_folder), error = conditionMessage)
+
+    grepl("core_column_names.csv is missing or has changed", upload_error)
+  }
+)
+
+check(
+  "a second upload of an older version does not replace a newer version in the latest folder",
+  {
+    older_output_folder <- write_small_output_folder()
+    published_folder <- upload_to_new_folder(older_output_folder)
+    newer_output_folder <- write_small_output_folder(old_names = "CONT")
+    upload_core_column_names(newer_output_folder, folder_storage(published_folder), "v2027_01", "abc123")
+
+    upload_to_new_folder(older_output_folder, published_folder)
+    latest_record <- jsonlite::fromJSON(file.path(published_folder, "latest", "_manifest.json"), simplifyVector = FALSE)
+
+    latest_record$vintage == "v2027_01"
+  }
+)
+
+check(
+  "the folder record names each source file by where it is kept: this repository, S3 or the web",
+  {
+    output_folder <- write_small_output_folder()
+    record_path <- file.path(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD)
+    build_record <- jsonlite::fromJSON(record_path, simplifyVector = FALSE)
+    build_record$inputs <- list(list(key = "data/crosswalks/names.csv", sha256 = "a"))
+    build_record$pre_2012_core_files <- list(list(key = "1999/990pf/core_1999_990pf.parquet", sha256 = "b"))
+    build_record$published_f9_table <- list(url = "https://example.org/names.csv", sha256 = "c")
+    jsonlite::write_json(build_record, record_path, auto_unbox = TRUE)
+
+    folder_record <- build_folder_record(output_folder, "v2026_12", "abc123")
+
+    identical(
+      purrr::map_chr(folder_record$inputs, "uri"),
+      c(
+        "repo://data/crosswalks/names.csv",
+        "s3://nccsdata/processed_legacy/core/1999/990pf/core_1999_990pf.parquet",
+        "https://example.org/names.csv"
+      )
+    )
   }
 )
 

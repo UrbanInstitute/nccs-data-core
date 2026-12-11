@@ -26,7 +26,7 @@ This page gives the steps to build, test and upload the list. Run them on the EC
 
        Rscript R/17_core_column_names_upload.R check <output_folder> v2026_12
 
-   Expected result: `Ready to upload: TRUE` and `State of v2026_12 on S3: not_published`.
+   Expected result: `Ready to upload: TRUE`, `State of v2026_12 on S3: not_published` and `The latest folder needs these files: TRUE`.
 
 4. Get the maintainer's go. Show the number of rows and the filled values of each column of the list (operating rule 1).
 
@@ -35,6 +35,12 @@ This page gives the steps to build, test and upload the list. Run them on the EC
        Rscript R/17_core_column_names_upload.R upload <output_folder> v2026_12
 
    Expected result: `Files written: 8`. The step reads every file back from S3 and stops when one differs from the local file.
+
+## If the upload stops part way
+
+Run step 5 again with the same version name. The upload writes only what is missing: it finishes the version folder if that folder has no `_manifest.json` yet, and then the `latest` folder.
+
+If the message says a file of the version "is missing or has changed", do not upload. Something changed the version folder after the upload published it. Find out what changed it first.
 
 ## If the list changes later
 

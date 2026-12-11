@@ -46,6 +46,7 @@ TEST_FILES <- c(
   "test_filled_values_check.R",
   "test_core_column_names.R",
   "test_core_column_names_value_check.R",
+  "test_core_column_names_upload.R",
   "test_parquet.R"
 )
 

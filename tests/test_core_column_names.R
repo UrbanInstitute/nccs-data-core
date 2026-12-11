@@ -36,7 +36,8 @@ small_pz_name_file <- tibble::tribble(
   "P6UNRELB",     "unrelated_business_income_1k_cd", "description_jaccard", "1989",
   "Q78A",         "unrelated_business_income_1k_cd", "opted_in_from_dropped", "1990",
   "NTEE1",        "",                                "skipped_bmf_origin",  "1989-1990",
-  "DOCCD",        "",                                "below_threshold",     "1990"
+  "DOCCD",        "",                                "below_threshold",     "1990",
+  "RETE_BOY",     "net_rent_real",                   "description_jaccard", "1990"
 )
 
 small_pf_name_file <- tibble::tribble(
@@ -87,7 +88,7 @@ row_of <- function(old_format, source_form, old_name) {
 }
 
 small_core_headers <- list(
-  legacy_pz = c("ein", "tax_period", "subsection_cd", "total_revenue", "unrelated_business_income_1k_cd"),
+  legacy_pz = c("ein", "tax_period", "subsection_cd", "total_revenue", "unrelated_business_income_1k_cd", "net_rent_real"),
   legacy_pf = c("ein", "total_revenue"),
   `990` = c("ein", "total_revenue")
 )
@@ -151,6 +152,13 @@ check(
   nccs_row("P6UNRELB")$note == NOTE_SEVERAL_OLD_COLUMNS &&
     nccs_row("Q78A")$note == NOTE_SEVERAL_OLD_COLUMNS &&
     nccs_row("TOTREV")$note == ""
+)
+
+check(
+  "an old column with a known wrong pairing carries its own caution",
+  nccs_row("RETE_BOY")$status == "mapped" &&
+    nccs_row("RETE_BOY")$note == CAUTION_BY_OLD_NAME[["RETE_BOY"]] &&
+    grepl("retained earnings", nccs_row("RETE_BOY")$note)
 )
 
 # ---- Checks 1, 2, 3 and 5 ----

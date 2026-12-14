@@ -323,7 +323,7 @@ write_small_table <- function(failures) {
     input_paths = NAME_TABLE_SOURCE_PATH,
     pre_2012_core_root = pre_2012_root,
     pre_2012_core_keys = local_files$key,
-    published_f9_path = NAME_TABLE_SOURCE_PATH
+    harmonized_column_map_path = NAME_TABLE_SOURCE_PATH
   )
 
   return(build_record)
@@ -349,11 +349,11 @@ check(
 check(
   "the build record gives a sha256 for every file written, every file read and the published F9_ table",
   {
-    record_on_disk <- jsonlite::read_json(file.path(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD))
+    record_on_disk <- jsonlite::read_json(file.path(output_folder, CORE_LOOKUP_RECORD))
     length(record_on_disk$files) == 3 &&
       length(record_on_disk$pre_2012_core_files) == 3 &&
       nchar(record_on_disk$pre_2012_core_files[[1]]$sha256) == 64 &&
-      record_on_disk$published_f9_table$sha256 == sha256_of_file(NAME_TABLE_SOURCE_PATH)
+      record_on_disk$harmonized_column_map$sha256 == sha256_of_file(NAME_TABLE_SOURCE_PATH)
   }
 )
 

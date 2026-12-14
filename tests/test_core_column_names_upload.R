@@ -37,8 +37,8 @@ write_small_output_folder <- function(old_names = c("TOTREV", "EIN")) {
 
   described_files <- purrr::map(NAME_TABLE_FILES, describe_file_for_record, replacement_root = output_folder)
 
-  build_record <- list(passed = TRUE, files = described_files, inputs = list())
-  jsonlite::write_json(build_record, file.path(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD), auto_unbox = TRUE)
+  core_lookup_record <- list(passed = TRUE, files = described_files, inputs = list())
+  jsonlite::write_json(core_lookup_record, file.path(output_folder, CORE_LOOKUP_RECORD), auto_unbox = TRUE)
 
   check_record <- list(passed = TRUE, name_table = described_files[[1]], returns_compared = 10)
   jsonlite::write_json(check_record, file.path(output_folder, VALUE_CHECK_RECORD), auto_unbox = TRUE)
@@ -90,6 +90,18 @@ check(
   {
     output_folder <- write_small_output_folder()
     unlink(file.path(output_folder, VALUE_CHECK_RECORD))
+
+    upload_error <- tryCatch(upload_to_new_folder(output_folder), error = conditionMessage)
+
+    length(check_ready_to_upload(output_folder)) == 1 && grepl("not ready", upload_error)
+  }
+)
+
+check(
+  "a folder with no record from the step that makes the table is not ready, and the upload stops",
+  {
+    output_folder <- write_small_output_folder()
+    unlink(file.path(output_folder, CORE_LOOKUP_RECORD))
 
     upload_error <- tryCatch(upload_to_new_folder(output_folder), error = conditionMessage)
 
@@ -210,14 +222,14 @@ check(
   "the folder record names each source file by where it is kept: this repository, S3 or the web",
   {
     output_folder <- write_small_output_folder()
-    record_path <- file.path(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD)
-    build_record <- jsonlite::fromJSON(record_path, simplifyVector = FALSE)
-    build_record$inputs <- list(list(key = "data/crosswalks/names.csv", sha256 = "a"))
-    build_record$pre_2012_core_files <- list(list(key = "1999/990pf/core_1999_990pf.parquet", sha256 = "b"))
-    build_record$published_f9_table <- list(url = "https://example.org/names.csv", sha256 = "c")
-    jsonlite::write_json(build_record, record_path, auto_unbox = TRUE)
+    record_path <- file.path(output_folder, CORE_LOOKUP_RECORD)
+    core_lookup_record <- jsonlite::fromJSON(record_path, simplifyVector = FALSE)
+    core_lookup_record$inputs <- list(list(key = "data/crosswalks/names.csv", sha256 = "a"))
+    core_lookup_record$pre_2012_core_files <- list(list(key = "1999/990pf/core_1999_990pf.parquet", sha256 = "b"))
+    core_lookup_record$harmonized_column_map <- list(url = "https://example.org/names.csv", sha256 = "c")
+    jsonlite::write_json(core_lookup_record, record_path, auto_unbox = TRUE)
 
-    folder_record <- build_folder_record(output_folder, "v2026_12", "abc123")
+    folder_record <- make_folder_record(output_folder, "v2026_12", "abc123")
 
     identical(
       purrr::map_chr(folder_record$inputs, "uri"),
@@ -231,13 +243,13 @@ check(
 )
 
 check(
-  "a name file in the checkout that differs from the one the table was built from is not ready",
+  "a name file in the checkout that differs from the one the table was made from is not ready",
   {
     output_folder <- write_small_output_folder()
-    record_path <- file.path(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD)
-    build_record <- jsonlite::fromJSON(record_path, simplifyVector = FALSE)
-    build_record$inputs <- list(list(key = unname(PRE_2012_NAME_FILES[["legacy_pz"]]), sha256 = "of-an-older-file"))
-    jsonlite::write_json(build_record, record_path, auto_unbox = TRUE)
+    record_path <- file.path(output_folder, CORE_LOOKUP_RECORD)
+    core_lookup_record <- jsonlite::fromJSON(record_path, simplifyVector = FALSE)
+    core_lookup_record$inputs <- list(list(key = unname(PRE_2012_NAME_FILES[["legacy_pz"]]), sha256 = "of-an-older-file"))
+    jsonlite::write_json(core_lookup_record, record_path, auto_unbox = TRUE)
 
     failures <- check_ready_to_upload(output_folder)
 

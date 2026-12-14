@@ -1,6 +1,6 @@
 # How to publish the list of old and new CORE column names
 
-This page gives the steps to build, test and upload the list. Run them on the EC2 instance that holds the NCCS files and the pre-2012 CORE, from the root of this repository. To understand what the test proves, read `docs/core-column-names-value-check.md`.
+This page gives the steps to make, test and upload the list. Run them on the EC2 instance that holds the NCCS files and the pre-2012 CORE, from the root of this repository. To understand what the test proves, read `docs/core-column-names-value-check.md`.
 
 ## Before you start
 
@@ -10,7 +10,7 @@ This page gives the steps to build, test and upload the list. Run them on the EC
 
 ## Steps
 
-1. Build the list and run the checks that need no NCCS files.
+1. Make the list and run the checks that need no NCCS files.
 
        Rscript R/15_core_column_names.R data/processed_legacy <output_folder>
 

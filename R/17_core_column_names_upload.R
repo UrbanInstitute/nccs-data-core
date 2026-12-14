@@ -11,7 +11,7 @@
 #
 # and writes the folder record `_manifest.json` into both folders.
 #
-# What it does not do: it does not build or check the table. It refuses
+# What it does not do: it does not make or check the table. It refuses
 # to upload unless R/15 and R/16 both passed on the exact files in the
 # output folder. It never changes a version that is already published.
 #
@@ -23,7 +23,7 @@
 # Outline
 #
 #   1. Confirm the output folder is ready.     check_ready_to_upload()
-#   2. Write the folder record.                build_folder_record()
+#   2. Write the folder record.                make_folder_record()
 #   3. Stop if the version is already published with other files.
 #                                              compare_with_published_version()
 #   4. Upload to the version folder, unless it is already there.
@@ -103,6 +103,23 @@ read_record <- function(output_folder, record_file) {
   return(record)
 }
 
+#' Read both records in the output folder
+#'
+#' @details
+#' The one place that says which two records an upload depends on.
+#'
+#' @param output_folder The output folder.
+#' @return A list of two records: `core_lookup`, which R/15 wrote when it
+#'   made the name table, and `value_check`, which R/16 wrote.
+read_both_records <- function(output_folder) {
+  records <- list(
+    core_lookup = read_record(output_folder, CORE_LOOKUP_RECORD),
+    value_check = read_record(output_folder, VALUE_CHECK_RECORD)
+  )
+
+  return(records)
+}
+
 #' Give the files whose sha256 on disk differs from the one a record gives
 #'
 #' @param described_files Files as a record describes them: a list of
@@ -124,36 +141,39 @@ files_not_as_recorded <- function(described_files, root) {
 #' Say why an output folder is not ready to upload
 #'
 #' @details
-#' Ready means four things. The build (R/15) passed. The value check
-#' (R/16) passed. The files on disk are the files both records describe.
-#' The name files in this checkout are the ones the table was built
+#' Ready means four things. The checks R/15 ran when it made the table
+#' passed.
+#' The value check (R/16) passed. The files on disk are the files both records describe.
+#' The name files in this checkout are the ones the table was made
 #' from, so the commit written into the folder record is a true one.
 #'
 #' @param output_folder The output folder.
 #' @return Failure messages. No messages when the folder is ready.
 check_ready_to_upload <- function(output_folder) {
-  build_record <- read_record(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD)
+  records <- read_both_records(output_folder)
 
-  check_record <- read_record(output_folder, VALUE_CHECK_RECORD)
+  core_lookup_record <- records$core_lookup
 
-  if (!isTRUE(build_record$passed)) {
-    return("The build of the name table (R/15) has no record that it passed.")
+  check_record <- records$value_check
+
+  if (!isTRUE(core_lookup_record$passed)) {
+    return("The step that makes the name table (R/15) has no record that it passed.")
   }
 
   if (!isTRUE(check_record$passed)) {
     return("The value check (R/16) has no record that it passed.")
   }
 
-  changed_since_build <- files_not_as_recorded(build_record$files, output_folder)
+  changed_since_core_lookup <- files_not_as_recorded(core_lookup_record$files, output_folder)
 
   changed_since_value_check <- files_not_as_recorded(list(check_record$name_table), output_folder)
 
-  changed_name_files <- files_not_as_recorded(build_record$inputs, ".")
+  changed_name_files <- files_not_as_recorded(core_lookup_record$inputs, ".")
 
   failures <- c(
-    sprintf("%s is not the file the build wrote.", changed_since_build),
+    sprintf("%s is not the file R/15 wrote.", changed_since_core_lookup),
     sprintf("%s is not the file the value check passed.", changed_since_value_check),
-    sprintf("%s in this checkout is not the file the table was built from.", changed_name_files)
+    sprintf("%s in this checkout is not the file the table was made from.", changed_name_files)
   )
 
   return(failures)
@@ -189,7 +209,7 @@ describe_published_file <- function(file, output_folder) {
   return(described_file)
 }
 
-#' Turn one file of the build record into an input of the folder record
+#' Turn one file of the record R/15 wrote into an input of the folder record
 #'
 #' @details
 #' ADR 0014 names each input by where it is kept: `repo://` for a file in
@@ -205,48 +225,50 @@ input_for_folder_record <- function(described_input, kept_at) {
   return(list(uri = uri, sha256 = described_input$sha256))
 }
 
-#' Build the folder record of one version
+#' Make the folder record of one version
 #'
 #' @details
 #' The record has no time stamp of the upload. Two uploads of the same
 #' files give the same record, so a repeated upload changes nothing.
-#' `built_at` is the time R/15 built the table.
+#' `built_at` is the time R/15 made the table.
 #'
 #' @param output_folder The output folder.
 #' @param version The version, for example "v2026_12".
 #' @param git_sha The commit of this repository at the upload.
 #' @return The folder record, as a list ready for `jsonlite::write_json()`.
-build_folder_record <- function(output_folder, version, git_sha) {
-  build_record <- read_record(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD)
+make_folder_record <- function(output_folder, version, git_sha) {
+  records <- read_both_records(output_folder)
 
-  check_record <- read_record(output_folder, VALUE_CHECK_RECORD)
+  core_lookup_record <- records$core_lookup
+
+  check_record <- records$value_check
 
   described_files <- purrr::map(NAME_TABLE_FILES, describe_published_file, output_folder = output_folder)
 
   names(described_files) <- NAME_TABLE_FILES
 
-  name_file_inputs <- purrr::map(build_record$inputs, input_for_folder_record, kept_at = REPO_URI_PREFIX)
+  name_file_inputs <- purrr::map(core_lookup_record$inputs, input_for_folder_record, kept_at = REPO_URI_PREFIX)
 
   # R/15 worked out each name's tax years from these files.
   pre_2012_core_inputs <- purrr::map(
-    build_record$pre_2012_core_files,
+    core_lookup_record$pre_2012_core_files,
     input_for_folder_record,
     kept_at = PRE_2012_CORE_S3_URI_PREFIX
   )
 
-  published_f9_input <- list(
-    uri = build_record$published_f9_table$url,
-    sha256 = build_record$published_f9_table$sha256
+  harmonized_column_map_input <- list(
+    uri = core_lookup_record$harmonized_column_map$url,
+    sha256 = core_lookup_record$harmonized_column_map$sha256
   )
 
   folder_record <- list(
     vintage = version,
-    built_at = build_record$built_at,
+    built_at = core_lookup_record$built_at,
     git_sha = git_sha,
-    inputs = c(name_file_inputs, pre_2012_core_inputs, list(published_f9_input)),
+    inputs = c(name_file_inputs, pre_2012_core_inputs, list(harmonized_column_map_input)),
     files = described_files,
     checks = list(
-      build_passed = build_record$passed,
+      core_lookup_passed = core_lookup_record$passed,
       value_check_passed = check_record$passed,
       pairs_checked = check_record$pairs_checked,
       returns_compared = check_record$returns_compared
@@ -443,7 +465,7 @@ upload_core_column_names <- function(output_folder, storage, version, git_sha) {
     stop("The output folder is not ready to upload. ", paste(failures, collapse = " "))
   }
 
-  folder_record <- build_folder_record(output_folder, version, git_sha)
+  folder_record <- make_folder_record(output_folder, version, git_sha)
 
   published_state <- compare_with_published_version(folder_record, storage)
 
@@ -509,7 +531,7 @@ if (sys.nframe() == 0) {
 
     purrr::walk(failures, message)
 
-    folder_record <- build_folder_record(output_folder, version, git_sha)
+    folder_record <- make_folder_record(output_folder, version, git_sha)
 
     message("Ready to upload: ", length(failures) == 0)
 

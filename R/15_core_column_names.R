@@ -71,7 +71,7 @@ PRE_2012_NAME_FILES <- c(
 # The pre-2012 CORE folder name of each source form.
 PRE_2012_FORM_FOLDERS <- c(legacy_pz = "990combined", legacy_pf = "990pf")
 
-PUBLISHED_F9_NAME_TABLE_URL <- "https://nccsdata.s3.us-east-1.amazonaws.com/harmonized/core/dd/HARMONIZED-COLUMN-MAP.csv"
+HARMONIZED_COLUMN_MAP_URL <- "https://nccsdata.s3.us-east-1.amazonaws.com/harmonized/core/dd/HARMONIZED-COLUMN-MAP.csv"
 
 BUCKET_URL <- "https://nccsdata.s3.us-east-1.amazonaws.com/"
 
@@ -124,9 +124,17 @@ NOTE_FROM_BMF <- "This column came from the BMF, not from the return. The CORE d
 
 NOTE_NO_CURRENT_COLUMN <- "No CORE column holds this."
 
-NOTE_SEVERAL_OLD_COLUMNS <- "Several old columns feed this current column. Where more than one is filled, the pre-2012 step keeps the first that is not blank."
+NOTE_SEVERAL_OLD_COLUMNS <- "The current column takes its value from more than one old column. For each return, the pre-2012 step used the first of them that was filled, in the order of the columns in the NCCS file. So for some returns the current column holds another old column than this one."
 
-CORE_COLUMN_NAMES_BUILD_RECORD <- "_build_core_column_names.json"
+# Old columns whose pairing is known to be wrong in meaning. The pre-2012
+# CORE does hold their values in the current column, so the row stays
+# "mapped", and the note warns the reader. Backlog row 9p in nccs-contracts
+# tracks the review; remove an entry here when its pairing is corrected.
+CAUTION_BY_OLD_NAME <- c(
+  RETE_BOY = "Caution: RETE_BOY is retained earnings at the beginning of the year, not net rental income. The pre-2012 CORE holds its values in net_rent_real. Do not read net_rent_real as net rental income for returns from the NCCS files of 1997 to 2010. NCCS is reviewing this pairing."
+)
+
+CORE_LOOKUP_RECORD <- "_build_core_column_names.json"
 
 # ---- Year text ----
 
@@ -506,11 +514,15 @@ rows_for_nccs_names <- function(name_file, source_form, rows_by_year) {
   rows_with_counts <- named_rows |>
     dplyr::add_count(current_name, name = "old_names_for_current_name")
 
+  # A known wrong pairing has its own caution, which comes before the
+  # general one. The look-up gives NA for every other old column.
   noted_rows <- rows_with_counts |>
     dplyr::mutate(
+      own_caution = unname(CAUTION_BY_OLD_NAME[old_name]),
       note = dplyr::case_when(
         status == "not_carried" & is_from_bmf ~ NOTE_FROM_BMF,
         status == "not_carried" ~ NOTE_NO_CURRENT_COLUMN,
+        !is.na(own_caution) ~ own_caution,
         old_names_for_current_name > 1 ~ NOTE_SEVERAL_OLD_COLUMNS,
         TRUE ~ ""
       )
@@ -636,10 +648,10 @@ check_rows_are_unique <- function(name_table) {
 #' blank and this table says "none", and in the columns this table adds.
 #'
 #' @param name_table The name table.
-#' @param published_f9_table The published table, as `read_name_file()`
+#' @param harmonized_column_map The published table, as `read_name_file()`
 #'   returns it.
 #' @return A failure message when the rows differ, else no messages.
-check_f9_rows_match_published <- function(name_table, published_f9_table) {
+check_f9_rows_match_published <- function(name_table, harmonized_column_map) {
   compared_columns <- c("old_name", "source_form", "current_name", "years", "transform", "status", "note")
 
   built_rows <- name_table |>
@@ -647,7 +659,7 @@ check_f9_rows_match_published <- function(name_table, published_f9_table) {
     dplyr::select(dplyr::all_of(compared_columns)) |>
     dplyr::arrange(old_name, source_form, years)
 
-  published_rows <- rows_for_f9_names(published_f9_table) |>
+  published_rows <- rows_for_f9_names(harmonized_column_map) |>
     dplyr::select(dplyr::all_of(compared_columns)) |>
     dplyr::arrange(old_name, source_form, years)
 
@@ -686,13 +698,13 @@ check_years_and_value_changes <- function(name_table) {
 #'
 #' @param name_table The name table.
 #' @param core_headers See `check_current_names_exist()`.
-#' @param published_f9_table See `check_f9_rows_match_published()`.
+#' @param harmonized_column_map See `check_f9_rows_match_published()`.
 #' @return Every failure message. No messages when all four checks pass.
-check_core_column_names <- function(name_table, core_headers, published_f9_table) {
+check_core_column_names <- function(name_table, core_headers, harmonized_column_map) {
   failures <- c(
     check_current_names_exist(name_table, core_headers),
     check_rows_are_unique(name_table),
-    check_f9_rows_match_published(name_table, published_f9_table),
+    check_f9_rows_match_published(name_table, harmonized_column_map),
     check_years_and_value_changes(name_table)
   )
 
@@ -790,7 +802,7 @@ read_core_headers <- function(pre_2012_core_root) {
 #' @param input_paths The name files the table was made from.
 #' @param pre_2012_core_root The local folder of the pre-2012 CORE.
 #' @param pre_2012_core_keys The keys of the pre-2012 CORE files read.
-#' @param published_f9_path The downloaded copy of the published F9_ table.
+#' @param harmonized_column_map_path The downloaded copy of the published F9_ table.
 #' @return The build record, as a list. Also written to the output folder.
 write_core_column_names <- function(name_table,
                                     failures,
@@ -798,7 +810,7 @@ write_core_column_names <- function(name_table,
                                     input_paths,
                                     pre_2012_core_root,
                                     pre_2012_core_keys,
-                                    published_f9_path) {
+                                    harmonized_column_map_path) {
   dir.create(output_folder, recursive = TRUE, showWarnings = FALSE)
 
   readr::write_csv(name_table, file.path(output_folder, "core_column_names.csv"), na = "")
@@ -821,10 +833,10 @@ write_core_column_names <- function(name_table,
     files = purrr::map(written_keys, describe_file_for_record, replacement_root = output_folder),
     inputs = purrr::map(input_paths, describe_file_for_record, replacement_root = "."),
     pre_2012_core_files = purrr::map(pre_2012_core_keys, describe_file_for_record, replacement_root = pre_2012_core_root),
-    published_f9_table = list(
-      url = PUBLISHED_F9_NAME_TABLE_URL,
-      bytes = as.numeric(file.size(published_f9_path)),
-      sha256 = sha256_of_file(published_f9_path)
+    harmonized_column_map = list(
+      url = HARMONIZED_COLUMN_MAP_URL,
+      bytes = as.numeric(file.size(harmonized_column_map_path)),
+      sha256 = sha256_of_file(harmonized_column_map_path)
     ),
     checks_run = c(1L, 2L, 3L, 5L),
     failures = as.list(failures),
@@ -833,7 +845,7 @@ write_core_column_names <- function(name_table,
 
   jsonlite::write_json(
     build_record,
-    file.path(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD),
+    file.path(output_folder, CORE_LOOKUP_RECORD),
     auto_unbox = TRUE, pretty = TRUE, digits = NA
   )
 
@@ -863,15 +875,15 @@ run_core_column_names <- function(pre_2012_core_root, output_folder) {
   )
 
   # Download the published F9_ table, so the record can give its sha256.
-  published_f9_path <- tempfile("published_f9_names_", fileext = ".csv")
+  harmonized_column_map_path <- tempfile("harmonized_column_map_", fileext = ".csv")
 
-  utils::download.file(PUBLISHED_F9_NAME_TABLE_URL, published_f9_path, quiet = TRUE)
+  utils::download.file(HARMONIZED_COLUMN_MAP_URL, harmonized_column_map_path, quiet = TRUE)
 
   # Check and write.
   failures <- check_core_column_names(
     name_table,
     core_headers = read_core_headers(pre_2012_core_root),
-    published_f9_table = read_name_file(published_f9_path)
+    harmonized_column_map = read_name_file(harmonized_column_map_path)
   )
 
   build_record <- write_core_column_names(
@@ -881,7 +893,7 @@ run_core_column_names <- function(pre_2012_core_root, output_folder) {
     input_paths = c(NAME_TABLE_SOURCE_PATH, unname(PRE_2012_NAME_FILES)),
     pre_2012_core_root = pre_2012_core_root,
     pre_2012_core_keys = local_files$key,
-    published_f9_path = published_f9_path
+    harmonized_column_map_path = harmonized_column_map_path
   )
 
   return(build_record)

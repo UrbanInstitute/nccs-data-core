@@ -36,7 +36,8 @@ small_pz_name_file <- tibble::tribble(
   "P6UNRELB",     "unrelated_business_income_1k_cd", "description_jaccard", "1989",
   "Q78A",         "unrelated_business_income_1k_cd", "opted_in_from_dropped", "1990",
   "NTEE1",        "",                                "skipped_bmf_origin",  "1989-1990",
-  "DOCCD",        "",                                "below_threshold",     "1990"
+  "DOCCD",        "",                                "below_threshold",     "1990",
+  "RETE_BOY",     "net_rent_real",                   "description_jaccard", "1990"
 )
 
 small_pf_name_file <- tibble::tribble(
@@ -87,7 +88,7 @@ row_of <- function(old_format, source_form, old_name) {
 }
 
 small_core_headers <- list(
-  legacy_pz = c("ein", "tax_period", "subsection_cd", "total_revenue", "unrelated_business_income_1k_cd"),
+  legacy_pz = c("ein", "tax_period", "subsection_cd", "total_revenue", "unrelated_business_income_1k_cd", "net_rent_real"),
   legacy_pf = c("ein", "total_revenue"),
   `990` = c("ein", "total_revenue")
 )
@@ -151,6 +152,13 @@ check(
   nccs_row("P6UNRELB")$note == NOTE_SEVERAL_OLD_COLUMNS &&
     nccs_row("Q78A")$note == NOTE_SEVERAL_OLD_COLUMNS &&
     nccs_row("TOTREV")$note == ""
+)
+
+check(
+  "an old column with a known wrong pairing carries its own caution",
+  nccs_row("RETE_BOY")$status == "mapped" &&
+    nccs_row("RETE_BOY")$note == CAUTION_BY_OLD_NAME[["RETE_BOY"]] &&
+    grepl("retained earnings", nccs_row("RETE_BOY")$note)
 )
 
 # ---- Checks 1, 2, 3 and 5 ----
@@ -315,7 +323,7 @@ write_small_table <- function(failures) {
     input_paths = NAME_TABLE_SOURCE_PATH,
     pre_2012_core_root = pre_2012_root,
     pre_2012_core_keys = local_files$key,
-    published_f9_path = NAME_TABLE_SOURCE_PATH
+    harmonized_column_map_path = NAME_TABLE_SOURCE_PATH
   )
 
   return(build_record)
@@ -341,11 +349,11 @@ check(
 check(
   "the build record gives a sha256 for every file written, every file read and the published F9_ table",
   {
-    record_on_disk <- jsonlite::read_json(file.path(output_folder, CORE_COLUMN_NAMES_BUILD_RECORD))
+    record_on_disk <- jsonlite::read_json(file.path(output_folder, CORE_LOOKUP_RECORD))
     length(record_on_disk$files) == 3 &&
       length(record_on_disk$pre_2012_core_files) == 3 &&
       nchar(record_on_disk$pre_2012_core_files[[1]]$sha256) == 64 &&
-      record_on_disk$published_f9_table$sha256 == sha256_of_file(NAME_TABLE_SOURCE_PATH)
+      record_on_disk$harmonized_column_map$sha256 == sha256_of_file(NAME_TABLE_SOURCE_PATH)
   }
 )
 
